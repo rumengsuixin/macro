@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>YouTube Studio 剪辑另存为新视频（edit_video_as_new）流程分析</title>
+<style>
+    :root {
+        --primary: #0fb0b8;
+        --accent: #ff7a59;
+        --deep: #0e2a33;
+        --ok: #1a9d5a;
+        --warn: #d98a00;
+        --danger: #d64545;
+        --ai: #7c5cff;
+        --bg: #f4f8f9;
+        --card: #ffffff;
+        --line: #d9e4e7;
+        --text: #16323a;
+        --muted: #5c7681;
+        --mono: 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+        --body: 'Microsoft YaHei', 'Segoe UI', sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+        margin: 0; padding: 0 0 80px; background: var(--bg); color: var(--text);
+        font-family: var(--body); line-height: 1.7; font-size: 15px;
+    }
+    header {
+        background: linear-gradient(135deg, var(--deep), #123f4b);
+        color: #fff; padding: 40px 6% 32px;
+    }
+    header h1 { margin: 0 0 8px; font-size: 28px; }
+    header .sub { color: #a9d4d8; font-size: 14px; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 6%; }
+    section { margin-top: 40px; }
+    h2 {
+        font-size: 21px; color: var(--deep); border-left: 5px solid var(--primary);
+        padding-left: 12px; margin: 0 0 16px;
+    }
+    h3 { font-size: 17px; color: var(--deep); margin: 24px 0 10px; }
+    .card {
+        background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+        padding: 20px 24px; box-shadow: 0 2px 10px rgba(14,42,51,.05); margin-bottom: 18px;
+    }
+    .scroll-x { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13.5px; }
+    th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+    th { background: #eef6f7; color: var(--deep); font-weight: 600; }
+    tr:nth-child(even) td { background: #fafcfc; }
+    code { font-family: var(--mono); background: #eef3f4; padding: 1px 6px; border-radius: 4px; font-size: 12.5px; word-break: break-all; }
+    pre {
+        background: var(--deep); color: #d6ecef; font-family: var(--mono); font-size: 12.5px;
+        padding: 14px 16px; border-radius: 10px; overflow-x: auto; line-height: 1.55;
+    }
+    pre .k { color: #7fd4dc; } pre .s { color: #ffb38a; } pre .c { color: #6f8b93; }
+    .tag { display: inline-block; font-size: 12px; padding: 2px 9px; border-radius: 20px; color: #fff; font-weight: 600; }
+    .t-req { background: var(--primary); } .t-res { background: var(--ai); }
+    .t-cli { background: var(--muted); } .t-srv { background: var(--accent); }
+    .t-usr { background: var(--danger); }
+    .badge { font-family: var(--mono); font-size: 12px; padding: 1px 7px; border-radius: 4px; background: #eef3f4; color: var(--deep); }
+    .ev { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 4px; font-weight: 600; white-space: nowrap; }
+    .ev-real { background: #e4f6ec; color: #10683c; border: 1px solid #a9dcc0; }
+    .ev-infer { background: #fff4e2; color: #8a5800; border: 1px solid #f0cf92; }
+    .ev-none { background: #f0f2f3; color: #5c7681; border: 1px solid #d3dcdf; }
+    .step-head { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+    .step-num {
+        width: 34px; height: 34px; border-radius: 50%; background: var(--primary); color: #fff;
+        display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; flex: 0 0 auto;
+    }
+    .callout { border-radius: 10px; padding: 14px 18px; margin: 14px 0; border-left: 4px solid; }
+    .c-key { background: #fff6f2; border-color: var(--accent); }
+    .c-ok { background: #eefaf2; border-color: var(--ok); }
+    .c-warn { background: #fff8e8; border-color: var(--warn); }
+    .c-info { background: #eef6fb; border-color: #2f8fd6; }
+    .c-bad { background: #fdeeee; border-color: var(--danger); }
+    .kv { display: grid; grid-template-columns: 180px 1fr; gap: 6px 16px; font-size: 13.5px; }
+    .kv .lbl { color: var(--muted); }
+    .timeline { position: relative; margin: 10px 0 0 6px; padding-left: 22px; border-left: 2px dashed var(--line); }
+    .tl-item { position: relative; padding: 4px 0 14px; }
+    .tl-item::before {
+        content: ''; position: absolute; left: -29px; top: 8px; width: 12px; height: 12px;
+        border-radius: 50%; background: var(--card); border: 3px solid var(--primary);
+    }
+    .tl-item.hi::before { border-color: var(--accent); }
+    .tl-item.usr::before { border-color: var(--danger); width: 14px; height: 14px; left: -30px; }
+    .tl-item.aux::before { border-color: var(--line); width: 8px; height: 8px; left: -27px; }
+    .tl-t { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+    .muted { color: var(--muted); font-size: 13px; }
+    .arrow { text-align: center; color: var(--primary); font-size: 20px; margin: -6px 0; }
+    ul.tight { margin: 6px 0; padding-left: 22px; }
+    ul.tight li { margin: 3px 0; }
+    .foot { margin-top: 50px; text-align: center; color: var(--muted); font-size: 12.5px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } .kv { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+    <div class="wrap" style="padding:0;">
+        <h1>🎬 YouTube Studio 剪辑另存为新视频（<code style="background:rgba(255,255,255,.14);color:#fff;">edit_video_as_new</code>）流程分析</h1>
+        <div class="sub">基于真实抓包时间线逆向 · 本次实证样本 = 裁剪 1 秒 + 拼接片头 · 《YouTube 视频编辑流程分析》姊妹篇</div>
+    </div>
+</header>
+
+<div class="wrap">
+
+<!-- ========== 一、文档信息 ========== -->
+<section>
+    <h2>一、文档信息</h2>
+    <div class="card">
+        <div class="kv">
+            <div class="lbl">数据来源</div><div><code>timelines/timeline-replay-20260814-100531351.jsonl</code>（222 行 = 111 请求 + 111 响应，<b>0 悬空 / 0 孤儿</b>）<br><code>dumps/rec-index-20260814-100531351.jsonl</code>（186 行索引）+ 186 个请求/响应体文件（<b>1,441 KB</b>）</div>
+            <div class="lbl">抓取方式</div><div>macro 回放端「只记录不修改」支路（<code>request-rules.json</code> 的 <code>record</code> 段），被动观测；<code>saveBodies</code> 规则 = <code>https://studio.youtube.com/youtubei/v1/*</code>，把该前缀下<b>全部 93 个请求的请求体 + 响应体</b>各落成独立文件</div>
+            <div class="lbl">抓取时间</div><div>2026-08-14 02:05:38.856 ~ 02:07:52.686 UTC（总跨度 <b>133.8 秒</b>）</div>
+            <div class="lbl">操作样本</div><div>在剪辑器里把视频<b>裁剪到前 1.017 秒</b>、<b>拼上一个片头视频</b>，另存为新视频，随后在详细信息对话框里设「不是儿童内容」并<b>发布为私享</b></div>
+            <div class="lbl">源视频</div><div><code>86tWkG1GoEQ</code>（剪辑器页 <code>/video/86tWkG1GoEQ/clips</code>）</div>
+            <div class="lbl">片头视频</div><div><code>teqCYHnGuY4</code>，标题「<b>A</b>」，实测时长 ≈ <b>20.05 秒</b>（由成品时长反推）</div>
+            <div class="lbl">产物视频</div><div><code>jq6KD5DxhZA</code>，标题 <code>"Untitled video"</code>，<b>21,066 ms / PRIVATE</b></div>
+            <div class="lbl">目标频道</div><div><code>UCkbDU_zD8CNUmrHrlQNqEbw</code>（角色 <code>CREATOR_CHANNEL_ROLE_TYPE_OWNER</code>）</div>
+            <div class="lbl">客户端版本</div><div>innertube <code>clientName=62</code>（WEB_CREATOR），<code>clientVersion=1.20260810.05.00</code>，页面标签 <code>youtube.studio.web_20260810_05_RC00</code>，<code>X-YouTube-Page-CL=962176265</code></div>
+            <div class="lbl">浏览器</div><div>Chrome 151.0.7922.76 / Windows 10 / 1280×720 / <code>hl=zh-CN</code> <code>gl=SG</code> <code>Asia/Shanghai</code></div>
+        </div>
+        <p class="muted">与姊妹篇《YouTube 视频编辑流程分析》的关键差异：那篇是<b>就地编辑</b>（<code>edit_video</code>，改动落在原视频上、走 <code>baseVersion</code> 乐观锁 + <code>get_video_processing_status</code> 轮询）；<b>本篇是「另存为新视频」</b>（<code>edit_video_as_new</code>，产生一个全新视频实体、走 <code>upload/feedback</code> 轮询）。两条链路的<b>进度信号完全不同</b>，第六、七章有正面对比——<b>照搬姊妹篇的结论会判断错</b>。</p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">证据级图例</h3>
+        <p style="margin:0;">
+            <span class="ev ev-real">抓包实证</span> 可从本次两个 jsonl + 落盘 body 中逐字复核 ·
+            <span class="ev ev-infer">合理推断</span> 由实证事实外推，未直接观测 ·
+            <span class="ev ev-none">未验证</span> 本次未抓到该数据，仅记录存在性
+        </p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">复核脚本（任何数字都可自查）</h3>
+        <p class="muted" style="margin-top:0;">本文档的全部数字由以下三个脚本产出，直接在仓库根目录运行即可复现：</p>
+        <pre><span class="c"># ① 文件级体检：kind 分布 / 配对 / join 校验 / dumps 完整性 / 规则覆盖差异</span>
+node scripts/analyze-timeline.mjs
+
+<span class="c"># ② 业务体解析：edit_video_as_new 字段 / feedback 进度演进 / metadata_update / 视频 ID 足迹</span>
+node scripts/analyze-bodies.mjs
+
+<span class="c"># ③ 用户操作重建：Referer 演进 / 请求全序列 / 列表查询参数 / 埋点</span>
+node scripts/reconstruct-actions.mjs</pre>
+        <pre><span class="c"># feedback 状态机演进（第六章表格的来源，逐次去重打印）</span>
+node -e "const fs=require('fs');
+const idx=fs.readFileSync('dumps/rec-index-20260814-100531351.jsonl','utf8').split(/\r?\n/).filter(Boolean).map(JSON.parse);
+const t0=new Date('2026-08-14T02:05:38.857Z').getTime();
+for(const r of idx.filter(x=>x.kind==='response'&&x.url.includes('upload/feedback'))){
+  const c=JSON.parse(fs.readFileSync('dumps/'+r.file,'utf8')).continuationContents[0].uploadFeedbackItemContinuation.contents;
+  const bar=c.find(x=>x.processingProgressBar)?.processingProgressBar;
+  const st=c.find(x=>x.uploadStatus)?.uploadStatus;
+  console.log(((new Date(r.t)-t0)/1000).toFixed(2)+'s', bar?.fractionCompleted, bar?.progressMessage?.simpleText, st?.uploadStatus);}"</pre>
+    </div>
+</section>
+
+<!-- ========== 二、TL;DR ========== -->
+<section>
+    <h2>二、核心结论速览（TL;DR）</h2>
+
+    <div class="callout c-key">
+        <b>「另存为新视频」是四段式：提交 → 新实体秒建 → 转码轮询 → 人工补元数据发布。</b>
+        <ol class="tight">
+            <li><b>① 提交</b> → <code>POST /youtubei/v1/video_editor/edit_video_as_new</code>：带 <code>sourceVideoId</code> + <code>frontendUploadId</code> + <code>videoEdit</code>，服务端 <b>4,004 ms</b> 返回 <code>destinationVideoId</code> 与 <code>EDIT_EXECUTION_STATUS_SCHEDULED</code>。</li>
+            <li><b>② 秒建</b> → 新视频实体的 <code>timeCreatedSeconds=1786673139</code>，即 <b>提交后约 1 秒实体就已存在</b>——<b>早于上面那个 4 秒的响应返回</b>。t+5.02s 已能查到它（<code>UPLOADED</code> / 时长 0）。</li>
+            <li><b>③ 轮询</b> → <code>POST /youtubei/v1/upload/feedback</code>，<b>54 次 / 间隔 ~2.3 秒</b>，由服务端每帧回带的 <code>timedContinuationData.timeoutMs=2000</code> 驱动。</li>
+            <li><b>④ 收敛 + 发布</b> → t+95.39s 处理完成；人在 t+119.39s、t+122.60s 连发两次 <code>metadata_update</code>，设「非儿童内容」并<b>转正发布</b>。</li>
+        </ol>
+        <span class="ev ev-real">抓包实证</span>
+    </div>
+
+    <div class="callout c-ok">
+        <b>✅ 与姊妹篇相反：本链路的 <code>upload/feedback</code> <u>是可靠的</u>。</b>
+        <ul class="tight">
+            <li>姊妹篇里 feedback 对<b>就地编辑</b>失灵、全程谎报 100%；本链路 feedback <b>如实反映进度</b>：t+7.09s 未开始 → t+15.92s「已开始处理」<code>fractionCompleted:0</code> → <b>t+95.39s</b> <code>fractionCompleted:1</code> + <code>uploadStatus:SUCCESS</code>。</li>
+            <li><b>原因</b>：saveAsNew 产出的是<b>全新视频实体</b>，feedback 的 <code>frontendUploadId</code>（<code>innertube_editor:…</code>）与 <code>videoId</code> 指向<b>这个新实体</b>，它确实处在「首次处理」态；而就地编辑的视频早已上传完成，feedback 报的是那条旧的上传记录。<span class="ev ev-infer">合理推断</span></li>
+            <li>旁证：新视频全程 <code>inlineEditProcessingStatus = VIDEO_PROCESSING_STATUS_UNEDITED</code>——它从未经历「就地编辑」，是原生新实体。<span class="ev ev-real">抓包实证</span></li>
+        </ul>
+        <span class="ev ev-real">抓包实证</span>
+    </div>
+
+    <div class="callout c-info">
+        <b>本链路<u>没有</u> <code>baseVersion</code>，也<u>不用</u> <code>get_video_processing_status</code>。</b>
+        <ul class="tight">
+            <li>没有乐观锁——因为不修改任何既有资源，不存在并发冲突。</li>
+            <li>整个 133.8 秒里 <code>video_editor/*</code> 端点<b>只被调用了 1 次</b>（就是那次提交）。姊妹篇的主进度源 <code>get_video_processing_status</code> <b>一次都没出现</b>。</li>
+        </ul>
+        <span class="ev ev-real">抓包实证</span>
+    </div>
+
+    <div class="callout c-warn">
+        <b>⚠️ 新视频「诞生即私享草稿」，最后一步不是改隐私、而是<u>去草稿</u>。</b>
+        <ul class="tight">
+            <li>t+5.02s 第一次查到它就已经是 <code>VIDEO_PRIVACY_PRIVATE</code> + <code>DRAFT_STATUS_PUBLIC</code>（草稿态）。</li>
+            <li>所以 t+122.60s 那次 <code>privacyState:{newPrivacy:"PRIVATE"}</code> <b>是空转</b>——真正生效的是同一请求里的 <code>draftState.operation = MDE_DRAFT_STATE_UPDATE_OPERATION_REMOVE_DRAFT_STATE</code>。</li>
+            <li>标题始终没被设置，留在 <code>"Untitled video"</code>；<code>originalFilename</code> 为<b>空串</b>（对比姊妹篇就地编辑会保留 <code>"A.mp4"</code>）。</li>
+        </ul>
+        <span class="ev ev-real">抓包实证</span>
+    </div>
+</section>
+
+<!-- ========== 三、用户操作重建 ========== -->
+<section>
+    <h2>三、用户操作重建（这批流量代表人做了什么）</h2>
+
+    <div class="card">
+        <h3 style="margin-top:0;">3.1 判定依据：这是纯人工操作，不是宏在跑</h3>
+        <div class="scroll-x">
+        <table>
+            <tr><th>观察</th><th>证据</th><th>推论</th></tr>
+            <tr><td>全程只有<b>一个</b> Referer</td><td><code>https://studio.youtube.com/video/86tWkG1GoEQ/clips</code>（子资源另有 <code>studio.youtube.com/</code>）</td><td>133.8 秒内<b>没有任何页面导航</b>，人一直待在同一个剪辑器页面</td></tr>
+            <tr><td>无宏步骤特征</td><td>宏 <code>studio_youtube_com*.json</code> 的步骤是 goto 频道 → 点「内容」→ 点「创建」→ 点「上传视频」→ <code>pause</code>；这些动作会产生频道页首屏请求，时间线里<b>一条都没有</b></td><td>宏早已停在 <code>pause</code>，录制窗口内是人接管操作</td></tr>
+            <tr><td>无工具改写痕迹</td><td>111 个请求中带 <code>x-macro</code> / <code>x-macro-resend</code> 标记头的 = <b>0 个</b>；配置里 <code>sections.resends=false</code>、<code>sections.blocks=false</code></td><td>这是一份<b>未被污染的纯净基线采样</b></td></tr>
+            <tr><td>起点即写操作</td><td>时间线第 1、2 条（相差 1 ms）分别是剪辑器时间轴缩略图与 <code>edit_video_as_new</code></td><td>录制窗口开始时页面<b>已经停在剪辑器</b>，剪辑参数早已调好</td></tr>
+        </table>
+        </div>
+        <p class="muted">补充：时间线文件建立于 10:05:31.351，首条请求在 10:05:38.856——<b>前 7.5 秒页面零网络活动</b>。这正是人在剪辑器里拖时间轴 / 挑片头的时间：这些都是<b>纯前端操作，不发任何请求</b>，所以在抓包里看不见。<span class="ev ev-infer">合理推断</span></p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">3.2 操作时间轴（<span class="tag t-usr">红点 = 人的动作</span>，其余为页面自动行为）</h3>
+        <div class="timeline">
+            <div class="tl-item aux"><span class="tl-t">t−7.5s ~ t−0s</span> · <span class="tag t-cli">静默</span> <span class="muted">零请求。人在剪辑器里选片段、挑片头——纯前端，不产生流量</span></div>
+            <div class="tl-item usr"><span class="tl-t">t+0.00s</span> · <span class="tag t-usr">👤 点「保存为新视频」</span> <code>POST /video_editor/edit_video_as_new</code> <span class="muted">trim 0–1017ms + intro <code>teqCYHnGuY4</code> → 4,004 ms, 200</span></div>
+            <div class="tl-item aux"><span class="tl-t">t+0.00s</span> · <span class="tag t-cli">时间轴缩略图</span> <code>GET www.youtube.com/api/editor/thumbnail</code> <span class="muted">64×36 jpeg ×15 个时间点（1273ms 步进），剪辑器时间轴条</span></div>
+            <div class="tl-item hi"><span class="tl-t">t+4.24s</span> · <span class="tag t-res">提交响应</span> <code>destinationVideoId: jq6KD5DxhZA</code> + <code>EDIT_EXECUTION_STATUS_SCHEDULED</code> <span class="muted">（<code>timingMs=4004</code>）</span></div>
+            <div class="tl-item"><span class="tl-t">t+4.21s</span> · <span class="tag t-cli">页面自刷新（11 个端点并发）</span> <span class="muted">拉新视频详情 / 信息卡 / 片尾 / 字幕 / 播放列表 / 频道能力 / 片头候选池 / 衍生剪辑列表</span></div>
+            <div class="tl-item"><span class="tl-t">t+5.02s</span> · <span class="tag t-srv">新实体已可查</span> <span class="muted"><code>UPLOADED</code> · <code>PRIVATE</code> · <code>DRAFT_STATUS_PUBLIC</code> · 时长 <b>0</b> · <code>timeCreated=1786673139</code></span></div>
+            <div class="tl-item"><span class="tl-t">t+6.91s</span> · <span class="tag t-req">feedback 轮询启动</span> <span class="muted">第 1/54 次（响应 t+7.09s）→ 只有 <code>uploadChecksRenderer</code>，检查<b>未开始</b></span></div>
+            <div class="tl-item hi"><span class="tl-t">t+15.92s</span> · <span class="tag t-srv">转码开始</span> <span class="muted">第 5 次 → <code>fractionCompleted:0</code>「已开始处理。」360p <code>PROCESSING</code>、「无法预估完成时间」</span></div>
+            <div class="tl-item aux"><span class="tl-t">t+5.3s ~ 46.4s</span> · <span class="tag t-cli">缩略图 404 ×5</span> <span class="muted"><code>i9.ytimg.com/vi/jq6KD5DxhZA/mq2.jpg</code> 带 <code>retry=1..4</code>——封面还没生成，客户端重试</span></div>
+            <div class="tl-item hi"><span class="tl-t">t+87.02s</span> · <span class="tag t-srv">封面就绪</span> <span class="muted">feedback 第 36 次<b>首次也是唯一一次</b>带 <code>thumbnailStatus</code>（4 档尺寸 URL）</span></div>
+            <div class="tl-item aux"><span class="tl-t">t+88.47s</span> · <span class="tag t-cli">缩略图转 200</span> <span class="muted">同一 URL 由 404 → 200；<code>lengthSeconds</code> 由 <code>0</code> → <b><code>22</code></b></span></div>
+            <div class="tl-item hi"><span class="tl-t">t+95.39s</span> · <span class="tag t-srv">★ 处理完成</span> <span class="muted">feedback 第 39 次：<code>fractionCompleted:1</code>「已处理 100%。」+ <code>uploadStatus:SUCCESS</code>「视频已就绪」+ 360p <code>AVAILABLE</code> + 版权检查 <code>COMPLETED</code></span></div>
+            <div class="tl-item"><span class="tl-t">t+96.39s</span> · <span class="tag t-srv">列表侧同步</span> <span class="muted"><code>VIDEO_STATUS_PROCESSED</code> + <code>videoDurationMs=21066</code> 首次出现（与 feedback 差 1 秒）</span></div>
+            <div class="tl-item aux"><span class="tl-t">t+96.52s</span> · <span class="tag t-cli">预览起播</span> <span class="muted"><code>videoplayback</code> 首次拉流（该次 <code>net::ERR_ABORTED</code>，t+97.83s 重来得到 206）</span></div>
+            <div class="tl-item usr"><span class="tl-t">t+119.40s</span> · <span class="tag t-usr">👤 选「不是儿童内容」</span> <code>POST /video_manager/metadata_update</code> <span class="muted"><code>madeForKids = NOT_MFK</code> → 1,794 ms, <code>UPDATE_SUCCESS</code></span></div>
+            <div class="tl-item aux"><span class="tl-t">t+121.30s</span> · <span class="tag t-cli">对话框翻页</span> <span class="muted">再拉 <code>list_creator_playlists</code> ×2 + webp 缩略图 + 预览重载</span></div>
+            <div class="tl-item usr"><span class="tl-t">t+122.61s</span> · <span class="tag t-usr">👤 点「保存 / 发布」</span> <code>POST /video_manager/metadata_update</code> <span class="muted"><code>privacyState:PRIVATE</code> + <code>REMOVE_DRAFT_STATE</code> → 2,659 ms, <code>UPDATE_SUCCESS</code></span></div>
+            <div class="tl-item aux"><span class="tl-t">t+133.81s</span> · <span class="tag t-cli">录制结束</span> <span class="muted">feedback 仍在第 54 次轮询（页面没关，前端不会停）</span></div>
+        </div>
+        <p class="muted">人的动作只有 <b>3 次</b>（保存、设观众、发布），其余 108 个请求全是页面自动行为。<span class="ev ev-real">抓包实证</span>「设观众」与「发布」的按钮语义由请求字段反推。<span class="ev ev-infer">合理推断</span></p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">3.3 成品构成：1 秒正片 + 20 秒片头</h3>
+        <pre><span class="c"># 提交时声明的裁剪区间</span>
+trimEdit.videoSegments[0] = { start: 0 ms, end: <span class="s">1017</span> ms }      <span class="c"># 只留 1.017 秒</span>
+saveAsNewEdit.introOutroVideos.introExternalVideoId = <span class="s">"teqCYHnGuY4"</span>  <span class="c"># 标题就叫 "A"</span>
+
+<span class="c"># 转码完成后服务端返回的成品时长</span>
+videoDurationMs = <span class="s">21066</span> ms
+
+<span class="c"># 反推片头长度</span>
+21066 − 1017 = <span class="s">20049</span> ms ≈ 20.05 秒          <span class="c"># 片头比正片长 20 倍</span></pre>
+        <p class="muted">成品里片头占 95.2%、正片占 4.8%。这不像正常内容生产，更像<b>为验证「片头拼接是否生效」而造的最小实验样本</b>。<span class="ev ev-infer">合理推断</span></p>
+        <div class="callout c-warn" style="margin-bottom:0;">
+            <b>字段不一致（值得记一笔）：</b><code>lengthSeconds = "22"</code> 而 <code>videoDurationMs = 21066</code>（= 21.066 秒）。四舍五入应为 21，实际给 22 —— 两个字段的取整口径不同，且<b>就绪时机也不同</b>：<code>lengthSeconds</code> 在 t+88.47s 先到，<code>videoDurationMs</code> 到 t+96.39s 才出现。做自动化断言时<b>别混用这两个字段</b>。<span class="ev ev-real">抓包实证</span>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">3.4 一个意外收获：片头候选池的筛选条件被抓到了</h3>
+        <p>t+4.22s 那次 <code>list_creator_videos</code>（<code>pageSize=50</code>）的 filter，正是 Studio「选择片头/片尾」下拉的候选池定义：</p>
+        <pre>{"and":{"operands":[
+  {"channelIdIs":{"value":<span class="s">"UCkbDU_zD8CNUmrHrlQNqEbw"</span>}},          <span class="c"># 限本频道</span>
+  {"and":{"operands":[
+    {"lengthSecondsComparison":{"comparison":<span class="s">"CREATOR_COMPARISON_GREATER"</span>,"value":<span class="s">"1"</span>}},        <span class="c"># &gt; 1 秒</span>
+    {"lengthSecondsComparison":{"comparison":<span class="s">"CREATOR_COMPARISON_LESS_OR_EQUAL"</span>,"value":<span class="s">"30"</span>}},  <span class="c"># ≤ 30 秒</span>
+    {"not":{"operand":{"contentTypeIs":{"value":<span class="s">"CREATOR_CONTENT_TYPE_SHORTS"</span>}}}},                 <span class="c"># 排除 Shorts</span>
+    {"statusIs":{"value":<span class="s">"VIDEO_STATUS_PROCESSED"</span>}}                                            <span class="c"># 必须已处理完</span>
+  ]}},
+  {"not":{"operand":{"or":{"operands":[{"videoIdIs":{"value":<span class="s">"86tWkG1GoEQ"</span>}}]}}}}                 <span class="c"># 排除自己</span>
+]}}
+<span class="c"># order = VIDEO_ORDER_DISPLAY_TIME_DESC → 返回 41 条</span></pre>
+        <p class="muted">即：<b>能当片头/片尾的，必须是本频道内 1–30 秒、非 Shorts、已转码完成、且不是当前正在编辑的那个视频</b>。片头 <code>teqCYHnGuY4</code>（20 秒）正好落在这个区间。<span class="ev ev-real">抓包实证</span></p>
+        <p class="muted">紧接着 t+12.66s 用 <code>get_creator_videos</code> 批量拉了这 41 条中 <b>24 条</b>的详情（mask 61 字段，含 <code>videoEditorProject</code>），供下拉列表渲染缩略图与标题。</p>
+    </div>
+</section>
+
+<!-- ========== 四、完整请求时序 ========== -->
+<section>
+    <h2>四、完整请求时序</h2>
+    <div class="card">
+        <h3 style="margin-top:0;">4.1 全部 111 条请求按端点归类（t0 = <code>edit_video_as_new</code> 发出时刻 2026-08-14T02:05:38.857Z）</h3>
+        <div class="scroll-x">
+        <table>
+            <tr><th>次数</th><th>方法</th><th>端点</th><th>角色</th><th>耗时 min/中位/max (ms)</th></tr>
+            <tr><td><b>54</b></td><td>POST</td><td><code>studio.youtube.com/youtubei/v1/upload/feedback</code></td><td><b>主进度源</b>，~2.3s 轮询（服务端 <code>timeoutMs</code> 驱动）</td><td>158 / 252 / 703</td></tr>
+            <tr><td>13</td><td>POST</td><td><code>…/creator/get_creator_videos</code></td><td>视频详情刷新，<b>6 种不同 mask</b>（19~107 字段）</td><td>609 / 1108 / 2990</td></tr>
+            <tr><td>7</td><td>GET</td><td><code>i9.ytimg.com/vi/jq6KD5DxhZA/mq2.jpg</code></td><td>新视频封面（<b>前 5 次 404</b>，t+88.5s 起 200）</td><td>357 / 1056 / 2062</td></tr>
+            <tr><td>5</td><td>POST</td><td><code>…/creator/list_creator_playlists</code></td><td>播放列表（<code>memberVideoIds</code> 查归属），<code>pageSize=500</code></td><td>379 / 447 / 476</td></tr>
+            <tr><td>4</td><td>GET</td><td><code>rr1---sn-ojnpo5-58.c.youtube.com/videoplayback</code></td><td>成品预览拉流（206 分片 / 2 次 ERR_ABORTED）</td><td>1304 / 1877 / 4823</td></tr>
+            <tr><td>3</td><td>POST</td><td><code>…/creator/list_creator_videos</code></td><td>三种列表查询（片头候选池 / 最近 10 条 / 衍生剪辑）</td><td>571 / 781 / 1131</td></tr>
+            <tr><td>3</td><td>POST</td><td><code>…/feature_eligibility/check_feature_rate_limit</code></td><td>功能配额（<code>CUSTOM_THUMBNAILS_AB_QUOTA</code>）</td><td>389 / 401 / 422</td></tr>
+            <tr><td>2</td><td>POST</td><td><code>…/creator/get_creator_channels</code></td><td>频道能力/设置</td><td>612 / 953 / 953</td></tr>
+            <tr><td>2</td><td>POST</td><td><code>…/video_manager/metadata_update</code></td><td><b>发布链路的两次写操作</b></td><td>1794 / 2659 / 2659</td></tr>
+            <tr><td>2</td><td>POST</td><td><code>…/creator/check_creator_bulk_action</code></td><td>批量操作能力探测（空请求体）</td><td>301 / 344 / 344</td></tr>
+            <tr><td>2</td><td>POST</td><td><code>…/creator/check_creator_bulk_delete</code></td><td>批量删除能力探测（空请求体）</td><td>607 / 722 / 722</td></tr>
+            <tr><td>2</td><td>POST</td><td><code>…/get_creator_social_suggestions</code></td><td>社交建议预取（<code>isZeroPrefixPrefetch:true</code>）</td><td>156 / 161 / 161</td></tr>
+            <tr><td>2</td><td>POST</td><td><code>play.google.com/log</code></td><td>BotGuard / streamz 埋点（明文 JSON 数组）</td><td>141 / 163 / 163</td></tr>
+            <tr><td><b>1</b></td><td>POST</td><td><code>…/video_editor/edit_video_as_new</code></td><td><b>唯一的编辑写操作</b></td><td>4004</td></tr>
+            <tr><td>1</td><td>GET</td><td><code>www.youtube.com/api/editor/thumbnail</code></td><td>剪辑器时间轴缩略图条（15 个时间点）</td><td>1356</td></tr>
+            <tr><td>1</td><td>POST</td><td><code>…/creator/list_creator_info_cards</code></td><td>新视频信息卡</td><td>937</td></tr>
+            <tr><td>1</td><td>POST</td><td><code>…/creator/get_creator_endscreens</code></td><td>新视频片尾</td><td>1112</td></tr>
+            <tr><td>1</td><td>POST</td><td><code>…/crowdsourcing/get_video_translations</code></td><td>字幕/翻译（含配音开关位）</td><td>1157</td></tr>
+            <tr><td>1</td><td>POST</td><td><code>…/log_event</code></td><td>埋点（<b>gzip 压缩体</b>，见 4.3）</td><td>166</td></tr>
+            <tr><td>1</td><td>GET</td><td><code>i9.ytimg.com/vi/86tWkG1GoEQ/mqdefault.jpg</code></td><td>源视频封面</td><td>129</td></tr>
+            <tr><td>1</td><td>GET</td><td><code>i9.ytimg.com/vi_webp/jq6KD5DxhZA/mq2.webp</code></td><td>新视频封面 webp 版</td><td>688</td></tr>
+            <tr><td>1</td><td>GET</td><td><code>rr4---sn-npoeener.c.youtube.com/videoplayback</code></td><td>预览拉流（另一 CDN 节点，ERR_ABORTED）</td><td>1293</td></tr>
+            <tr><td>1</td><td>GET</td><td><code>feedback-pa.clients6.google.com/static/proxy.html</code></td><td>反馈组件 iframe</td><td>583</td></tr>
+        </table>
+        </div>
+        <p class="muted">合计 <b>111 请求 / 111 响应 / 23 个不同端点 / 0 失败配对</b>。feedback 占 48.6%——与姊妹篇一样，编辑链路的网络开销几乎全在「等」。</p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">4.2 异常响应清单（全部为正常业务噪声）</h3>
+        <div class="scroll-x">
+        <table>
+            <tr><th>状态</th><th>次数</th><th>URL</th><th>解释</th></tr>
+            <tr><td><code>404</code></td><td>5</td><td><code>i9.ytimg.com/vi/jq6KD5DxhZA/mq2.jpg</code>（带 <code>retry=1..4</code>）</td><td>新视频封面尚未生成，客户端按 <code>retry</code> 递增重试 4 次，t+88.5s 转 200</td></tr>
+            <tr><td><code>206</code></td><td>3</td><td><code>rr1---sn-*.c.youtube.com/videoplayback</code></td><td>预览播放器 Range 分片，正常</td></tr>
+            <tr><td><code>net::ERR_ABORTED</code></td><td>2</td><td><code>rr1/rr4---sn-*.c.youtube.com/videoplayback</code></td><td>播放器主动掐断换流；时间线以 <code>kind:"response"</code> + <code>error</code> 字段记录（<b>无 status</b>）</td></tr>
+        </table>
+        </div>
+        <p class="muted">时间线用 <code>error</code> 字段而非独立 <code>loadingFailed</code> 条目承载失败信息，解析时应<b>同时判 <code>status</code> 与 <code>error</code></b>。<span class="ev ev-real">抓包实证</span></p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">4.3 saveBodies 落盘校验 + 一个解析陷阱</h3>
+        <div class="grid2">
+            <div>
+                <p style="margin-top:0;"><b>覆盖校验（全部干净）</b></p>
+                <ul class="tight">
+                    <li>索引 93 个 <code>networkId</code> <b>100% 命中</b>时间线 <code>id</code></li>
+                    <li>时间线中匹配规则的请求 = 93，落盘 = 93，<b>零遗漏零多余</b></li>
+                    <li>186 个引用文件<b>全部存在</b>，磁盘无孤儿文件</li>
+                    <li>单 CDP session（<code>sid=0</code>），<b>无一请求被重复记录</b>（CDP targetId 去重生效）</li>
+                    <li>未落盘的 18 个请求全是非 <code>studio.youtube.com</code> 域（图片 / videoplayback / play.google.com / feedback-pa），符合规则</li>
+                </ul>
+            </div>
+            <div>
+                <p style="margin-top:0;"><b>时间线 vs dumps 的分工</b></p>
+                <ul class="tight">
+                    <li>时间线：<b>全站骨架 + 请求体</b>（<code>includeBody:true</code>，95/95 非 GET 带 <code>reqBody</code>）</li>
+                    <li>时间线：<b>0/111 带响应体</b></li>
+                    <li>dumps：<b>响应体的唯一来源</b>（93 个，全 <code>application/json</code>）</li>
+                    <li>join 键：索引 <code>networkId</code> ≡ 时间线 <code>id</code>（格式 <code>${sid}#${networkId}</code>）</li>
+                </ul>
+            </div>
+        </div>
+        <div class="callout c-bad" style="margin-bottom:0;">
+            <b>⚠️ 陷阱：<code>log_event</code> 的落盘体是 gzip，不是 JSON。</b>
+            <ul class="tight">
+                <li>文件 <code>rec-*-req.json</code> 后缀是 <code>.json</code>（按 <code>Content-Type: application/json</code> 推断），但<b>前 4 字节是 <code>1f 8b 08 00</code></b>——gzip magic。</li>
+                <li>落盘 4,576 B（压缩后）vs 时间线 <code>reqBody</code> 6,104 字符（CDP 侧另一种编码）。</li>
+                <li>直接 <code>JSON.parse</code> 会失败。批量解析脚本必须<b>先探 magic number 再决定是否 gunzip</b>，否则会静默丢掉这类请求。</li>
+            </ul>
+            <span class="ev ev-real">抓包实证</span>
+        </div>
+    </div>
+</section>
+
+<!-- ========== 五、主链路详解 ========== -->
+<section>
+    <h2>五、<code>edit_video_as_new</code> 逐字段详解</h2>
+
+    <div class="card">
+        <div class="step-head"><div class="step-num">1</div><h3 style="margin:0;">提交 —— <code>POST /youtubei/v1/video_editor/edit_video_as_new?alt=json</code></h3></div>
+        <p class="muted">整条剪辑链路<b>唯一的写操作</b>。落盘：<code>dumps/rec-1786673138806-interception_job_1_0-req.json</code>（1,361 B）/ <code>-res.json</code>（4,013 B）</p>
+
+        <p><span class="tag t-req">关键请求头</span>（敏感值截断）</p>
+        <pre><span class="k">Authorization</span>: SAPISIDHASH 1786673138_84efec056301dd3206571358c4bc31bd8878c272_u
+                 SAPISID1PHASH 1786673138_84efec…  SAPISID3PHASH 1786673138_84efec…
+<span class="k">Content-Type</span>: application/json
+<span class="k">X-YouTube-Client-Name</span>: 62                                  <span class="c"># WEB_CREATOR</span>
+<span class="k">X-YouTube-Client-Version</span>: 1.20260810.05.00
+<span class="k">X-YouTube-Page-Label</span>: youtube.studio.web_20260810_05_RC00
+<span class="k">X-YouTube-Page-CL</span>: 962176265
+<span class="k">X-YouTube-Delegation-Context</span>: EhhVQ2tiRFVfekQ4Q05VbXJIcmxRTnFFYncqAggI
+<span class="k">X-YouTube-Utc-Offset</span>: 480          <span class="c"># 分钟</span>
+<span class="k">X-YouTube-Time-Zone</span>: Asia/Shanghai
+<span class="k">X-YouTube-Ad-Signals</span>: dt=1786672940690&flash=0&u_tz=480&u_his=8&u_h=720&u_w=1280&…
+<span class="k">X-Goog-Visitor-Id</span>: Cgs3bmtDU3FWelpWSSiq7vnTBjIKCgJTRxIEGgAgRGLfAgrcAjIwLllUPU1NTXNRbDYy…
+<span class="k">X-Goog-AuthUser</span>: 0
+<span class="k">X-Origin</span>: https://studio.youtube.com
+<span class="k">Referer</span>: https://studio.youtube.com/video/86tWkG1GoEQ/clips   <span class="c"># ★ clips 页，不是 /editor</span></pre>
+        <p class="muted"><b>三个 SAPISIDHASH 并列</b>（<code>SAPISIDHASH</code> / <code>SAPISID1PHASH</code> / <code>SAPISID3PHASH</code>，对应不同 Cookie 分区），时间戳 <code>1786673138</code> 与请求发出时刻一致 —— <b>每次现算，不可跨时段复用</b>。<code>Referer</code> 指向 <code>/clips</code> 而非姊妹篇的 <code>/editor</code>：<b>剪辑另存入口在「剪辑」标签页</b>。<span class="ev ev-real">抓包实证</span></p>
+
+        <p><span class="tag t-req">完整请求体</span>（1,361 B，长令牌截断）</p>
+        <pre>{
+  <span class="k">"sourceVideoId"</span>: <span class="s">"86tWkG1GoEQ"</span>,                                   <span class="c"># ★ 源视频（不被改动）</span>
+  <span class="k">"frontendUploadId"</span>: <span class="s">"innertube_editor:B4EB9671-2271-4441-9838-B048FF4F4E2F:0"</span>,
+                                                                  <span class="c"># ★ 前缀 innertube_editor = 编辑器产物</span>
+                                                                  <span class="c">#   (上传链路是 innertube_studio:…)</span>
+  <span class="k">"videoEdit"</span>: {
+    <span class="k">"trimEdit"</span>: {
+      <span class="k">"videoSegments"</span>: [ { <span class="k">"start"</span>: {<span class="k">"millis"</span>: <span class="s">0</span>}, <span class="k">"end"</span>: {<span class="k">"millis"</span>: <span class="s">1017</span>} } ]
+                                                                  <span class="c"># ★ 数组 = 支持多段拼接，本次只 1 段</span>
+    },
+    <span class="k">"saveAsNewEdit"</span>: {                                            <span class="c"># ★ 有此键 = 另存新视频</span>
+      <span class="k">"introOutroVideos"</span>: { <span class="k">"introExternalVideoId"</span>: <span class="s">"teqCYHnGuY4"</span> }
+                                                                  <span class="c">#   同级应有 outroExternalVideoId（本次未用）</span>
+    }
+  },
+  <span class="k">"videoMetadata"</span>: { <span class="k">"highlightSourceType"</span>: <span class="s">"HIGHLIGHT_SOURCE_TYPE_STUDIO_EDITOR"</span> },
+  <span class="k">"context"</span>: {
+    <span class="k">"client"</span>: { <span class="k">"clientName"</span>: <span class="s">62</span>, <span class="k">"clientVersion"</span>: <span class="s">"1.20260810.05.00"</span>, <span class="k">"hl"</span>: <span class="s">"zh-CN"</span>, <span class="k">"gl"</span>: <span class="s">"SG"</span>,
+                 <span class="k">"utcOffsetMinutes"</span>: <span class="s">480</span>, <span class="k">"userInterfaceTheme"</span>: <span class="s">"USER_INTERFACE_THEME_LIGHT"</span>,
+                 <span class="k">"screenWidthPoints"</span>: <span class="s">1280</span>, <span class="k">"screenHeightPoints"</span>: <span class="s">720</span>,
+                 <span class="k">"screenPixelDensity"</span>: <span class="s">1</span>, <span class="k">"screenDensityFloat"</span>: <span class="s">1</span>, <span class="k">"experimentsToken"</span>: <span class="s">""</span> },
+    <span class="k">"request"</span>: { <span class="k">"returnLogEntry"</span>: <span class="s">true</span>, <span class="k">"internalExperimentFlags"</span>: [],
+                  <span class="k">"eats"</span>: <span class="s">"AeCS5zAEDAz-ORNzhJDRwkJsjp-PaaAsLTcqKRAej_SfT0OB9uZ-…"</span>,
+                  <span class="k">"sessionInfo"</span>: { <span class="k">"token"</span>: <span class="s">"AQc-WVnJkjQJVaB0rGh2vTJBoje_TngiCFnvEUM9Ui1OQFCwTqnlt…"</span> },
+                  <span class="k">"consistencyTokenJars"</span>: [] },
+    <span class="k">"user"</span>: { <span class="k">"delegationContext"</span>: { <span class="k">"externalChannelId"</span>: <span class="s">"UCkbDU_zD8CNUmrHrlQNqEbw"</span>,
+                                   <span class="k">"roleType"</span>: {<span class="k">"channelRoleType"</span>: <span class="s">"CREATOR_CHANNEL_ROLE_TYPE_OWNER"</span>} },
+               <span class="k">"serializedDelegationContext"</span>: <span class="s">"EhhVQ2tiRFVfekQ4Q05VbXJIcmxRTnFFYncqAggI"</span> },
+    <span class="k">"clickTracking"</span>: { <span class="k">"visualElement"</span>: { <span class="k">"veType"</span>: <span class="s">155911</span> } },   <span class="c"># 全链路 92 个请求同一 veType</span>
+    <span class="k">"clientScreenNonce"</span>: <span class="s">"y9K1l_0zvc-fJUOG"</span>                        <span class="c"># 屏幕会话 nonce，全程不变</span>
+  }
+}</pre>
+
+        <div class="callout c-key">
+            <b>与姊妹篇 <code>edit_video</code> 的请求体差异（三处结构性不同）：</b>
+            <table style="margin-top:8px;">
+                <tr><th>维度</th><th><code>edit_video</code>（就地编辑）</th><th><code>edit_video_as_new</code>（本篇）</th></tr>
+                <tr><td>目标标识</td><td><code>externalVideoId</code>（改谁）</td><td><code>sourceVideoId</code>（<b>从谁复制</b>）</td></tr>
+                <tr><td>并发控制</td><td><code>baseVersion:"1"</code> 乐观锁</td><td><b>无</b>（不改既有资源，无冲突可言）</td></tr>
+                <tr><td>上传标识</td><td>请求体<b>不带</b>，复用上传期的</td><td><code>frontendUploadId</code> <b>由客户端现生成</b>（<code>innertube_editor:&lt;UUID&gt;:0</code>）</td></tr>
+            </table>
+            <span class="ev ev-real">抓包实证</span>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="step-head"><div class="step-num">2</div><h3 style="margin:0;">响应 —— 只有两个字段有用</h3></div>
+        <p><span class="tag t-res">响应体</span>（4,013 B，其中 <code>responseContext</code> 占 &gt;95%）</p>
+        <pre>{
+  <span class="k">"responseContext"</span>: {
+    <span class="k">"serviceTrackingParams"</span>: [ { <span class="k">"service"</span>: <span class="s">"GFEEDBACK"</span>, <span class="k">"params"</span>: [
+        { <span class="k">"key"</span>: <span class="s">"serializedDelegationContext"</span>, <span class="k">"value"</span>: <span class="s">"EhhVQ2tiRFVfekQ4Q05VbXJIcmxRTnFFYncqAggI"</span> },
+        { <span class="k">"key"</span>: <span class="s">"logged_in"</span>, <span class="k">"value"</span>: <span class="s">"1"</span> },
+        { <span class="k">"key"</span>: <span class="s">"e"</span>, <span class="k">"value"</span>: <span class="s">"9406010,23804281,24004644,…"</span> }   <span class="c"># 数百个实验 ID</span>
+    ]}, … ]
+  },
+  <span class="k">"destinationVideoId"</span>: <span class="s">"jq6KD5DxhZA"</span>,                       <span class="c"># ★ 新视频 ID，立即可用</span>
+  <span class="k">"executionStatus"</span>: <span class="s">"EDIT_EXECUTION_STATUS_SCHEDULED"</span>       <span class="c"># ★ 只是「已排期」</span>
+}</pre>
+        <p><span class="tag t-res">响应头</span></p>
+        <pre><span class="k">content-type</span>: application/json; charset=UTF-8
+<span class="k">content-encoding</span>: br            <span class="c"># Brotli（落盘的是解压后的明文）</span>
+<span class="k">content-length</span>: 1563          <span class="c"># 压缩后 1,563 B → 解压后 4,013 B</span>
+<span class="k">vary</span>: Origin, X-Origin, Referer
+<span class="k">server</span>: scaffolding on HTTPServer2
+<span class="k">x-frame-options</span>: SAMEORIGIN     <span class="k">x-content-type-options</span>: nosniff     <span class="k">x-xss-protection</span>: 0</pre>
+
+        <div class="callout c-info">
+            <b>关键时序：新视频实体的创建<u>早于</u>这个响应返回。</b>
+            <ul class="tight">
+                <li>请求发出 <code>t0 = 1786673138.857</code>，响应耗时 <b>4,004 ms</b>，即 t+4.00s 才返回。</li>
+                <li>但新视频的 <code>timeCreatedSeconds = <b>1786673139</b></code> —— 即 <b>t0+0.14s ~ t0+1.14s 之间实体就已落库</b>。</li>
+                <li>推论：服务端「建实体」与「返回响应」是解耦的，那 4 秒主要花在排期与响应组装上。<span class="ev ev-infer">合理推断</span></li>
+            </ul>
+            <span class="ev ev-real">抓包实证</span>
+        </div>
+    </div>
+</section>
+
+<!-- ========== 六、feedback 状态机 ========== -->
+<section>
+    <h2>六、<code>upload/feedback</code> 状态机（54 次全量演进）</h2>
+
+    <div class="card">
+        <h3 style="margin-top:0;">6.1 请求形态：只有一个 continuation</h3>
+        <pre>POST /youtubei/v1/upload/feedback?alt=json
+{ <span class="k">"context"</span>: {…}, <span class="k">"continuations"</span>: [<span class="s">"mpTPtAJqCkYKN2lubmVydHViZV9lZGl0b3I6QjRFQjk2NzEt…%3D%3D"</span>] }
+
+<span class="c"># decodeURIComponent + base64 解出（protobuf 明文片段）：</span>
+  \x0a\x37 innertube_editor:B4EB9671-2271-4441-9838-B048FF4F4E2F:0
+  \x12\x0b jq6KD5DxhZA
+  \x1a\x20 KAAwAFgAaABwAJABAJgBAKABAA%3D%3D</pre>
+        <p class="muted">continuation 里<b>同时编码了 <code>frontendUploadId</code> 与新 <code>videoId</code></b>——这就是 feedback 能精确跟踪<b>这个新实体</b>的原因，也是本链路 feedback 不失灵的机制根源。<span class="ev ev-real">抓包实证</span></p>
+        <p class="muted">轮询间隔实测：<b>2.2s ×20 → 2.3~2.7s</b>（末段），中位 <b>2.3s</b>，两次异常 3.9s / 3.6s。节奏由每帧响应里的 <code>continuations[0].timedContinuationData.timeoutMs = 2000</code> 指定，<b>客户端不自己定间隔</b>。</p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">6.2 状态机演进（去重后仅 6 个变化点）</h3>
+        <div class="scroll-x">
+        <table>
+            <tr><th>#</th><th>时刻</th><th>体积</th><th><code>contents</code> 组成</th><th>进度</th><th>分辨率</th><th>检查</th></tr>
+            <tr><td>1</td><td>t+7.09s</td><td>5,942 B</td><td><code>uploadChecksRenderer</code></td><td><span class="muted">无进度条</span></td><td><span class="muted">无</span></td><td><code>NOT_STARTED</code></td></tr>
+            <tr><td><b>5</b></td><td><b>t+15.92s</b></td><td>6,769 B</td><td>+<code>processingProgressBar</code><br>+<code>processingResolutionsStatusRenderer</code></td><td><code>0</code>「已开始处理。」</td><td>360p <code>PROCESSING</code><br>「无法预估完成时间」<br>1080p/4k <code>UNAVAILABLE</code></td><td><code>NOT_STARTED</code></td></tr>
+            <tr><td><b>36</b></td><td><b>t+87.02s</b></td><td>7,903 B</td><td>+<code>thumbnailStatus</code> <span class="muted">（唯一一次）</span></td><td><code>0</code>（未变）</td><td>同上</td><td><code>NOT_STARTED</code></td></tr>
+            <tr><td>37</td><td>t+90.88s</td><td>6,773 B</td><td><code>thumbnailStatus</code> 消失</td><td><code>0</code></td><td>同上</td><td><code>NOT_STARTED</code></td></tr>
+            <tr><td><b>39</b></td><td><b>t+95.39s</b></td><td>8,331 B</td><td>+<code>uploadStatus</code> <span class="muted">（★ 完成）</span></td><td><b><code>1</code>「已处理 100%。」</b></td><td>360p <b><code>AVAILABLE</code></b><br>1080p/4k 仍 <code>UNAVAILABLE</code></td><td><b><code>COMPLETED</code></b><br>版权 <code>COMPLETED</code></td></tr>
+            <tr><td>40</td><td>t+98.95s</td><td>6,830 B</td><td><b>缩减为</b> <code>uploadStatus</code>+<code>processingProgressBar</code></td><td><code>1</code>「已处理 100%。」<br><code>remainingTimeSeconds:0</code></td><td><span class="muted">字段已移除</span></td><td><span class="muted">字段已移除</span></td></tr>
+            <tr><td>54</td><td>t+133.81s</td><td>6,830 B</td><td>同 #40（此后<b>恒定不变</b>）</td><td><code>1</code></td><td>—</td><td>—</td></tr>
+        </table>
+        </div>
+        <p class="muted">第 40 次起响应体<b>稳定在 6,830 B、内容一字不变</b>，但前端仍每 2.7 秒轮询一次直到页面关闭——<b>第 40~54 次共 15 次是纯浪费</b>。<span class="ev ev-real">抓包实证</span></p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">6.3 完成帧（#39 / #54）的 <code>uploadStatus</code> 全文</h3>
+        <pre>{
+  <span class="k">"uploadStatus"</span>: <span class="s">"SUCCESS"</span>,
+  <span class="k">"message"</span>: { <span class="k">"runs"</span>: [ { <span class="k">"text"</span>: <span class="s">"视频已就绪"</span> } ] },
+  <span class="k">"detailedMessage"</span>: { <span class="k">"runs"</span>: [ { <span class="k">"text"</span>: <span class="s">"此视频可以观看啦。"</span> } ] },
+  <span class="k">"watchEndpoint"</span>: {
+    <span class="k">"commandMetadata"</span>: { <span class="k">"webCommandMetadata"</span>: { <span class="k">"url"</span>: <span class="s">"/watch?v=jq6KD5DxhZA"</span>,
+                                              <span class="k">"webPageType"</span>: <span class="s">"WEB_PAGE_TYPE_WATCH"</span>, <span class="k">"rootVe"</span>: <span class="s">3832</span> } },
+    <span class="k">"watchEndpoint"</span>: { <span class="k">"videoId"</span>: <span class="s">"jq6KD5DxhZA"</span> }
+  },
+  <span class="k">"shortWatchUrl"</span>: { <span class="k">"runs"</span>: [ { <span class="k">"text"</span>: <span class="s">"https://youtu.be/jq6KD5DxhZA"</span>, … } ] }
+}</pre>
+        <p class="muted">完成帧<b>直接给出可观看链接</b>——自动化里可以从这里取最终 URL，无需自己拼。<span class="ev ev-real">抓包实证</span></p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">6.4 <code>thumbnailStatus</code>（仅第 36 帧出现）</h3>
+        <pre>{ <span class="k">"thumbnailStatus"</span>: { <span class="k">"thumbnailDetails"</span>: { <span class="k">"thumbnails"</span>: [
+    { <span class="k">"url"</span>: <span class="s">"https://i9.ytimg.com/vi/jq6KD5DxhZA/default.jpg?sqp=CMzv-dMG&rs=AOn4CLCOBB_…"</span>,   <span class="k">"width"</span>: 120, <span class="k">"height"</span>: 90  },
+    { <span class="k">"url"</span>: <span class="s">"…/mqdefault.jpg?sqp=CMzv-dMG&rs=AOn4CLCj-Vb_…"</span>,                              <span class="k">"width"</span>: 320, <span class="k">"height"</span>: 180 },
+    { <span class="k">"url"</span>: <span class="s">"…/hqdefault.jpg?sqp=CMzv-dMG&rs=AOn4CLBiXGRm…"</span>,                              <span class="k">"width"</span>: 480, <span class="k">"height"</span>: 360 },
+    { <span class="k">"url"</span>: <span class="s">"…/sddefault.jpg?sqp=CMzv-dMG&rs=AOn4CLD2YVJ4…"</span>,                              <span class="k">"width"</span>: 640, <span class="k">"height"</span>: 480 }
+] } } }</pre>
+        <p class="muted">这是<b>独立于转码的一个里程碑</b>：封面在 t+87.02s 就绪，比处理完成（t+95.39s）早 <b>8.4 秒</b>；紧接着 t+88.47s 同一张 <code>mq2.jpg</code> 从 404 翻成 200。做「封面已生成」判定时应盯这一帧，而不是等 100%。<span class="ev ev-real">抓包实证</span></p>
+    </div>
+</section>
+
+<!-- ========== 七、进度信号对比 ========== -->
+<section>
+    <h2>七、六个进度信号对比 —— 该信谁</h2>
+    <div class="card">
+        <div class="scroll-x">
+        <table>
+            <tr><th>信号</th><th>来源</th><th>首次「完成」时刻</th><th>可靠性</th><th>说明</th></tr>
+            <tr><td><code>executionStatus</code></td><td><code>edit_video_as_new</code> 响应</td><td>t+4.00s（<code>SCHEDULED</code>）</td><td><span class="ev ev-none">不可用</span></td><td>永远只返回「已排期」，<b>不代表任何进度</b></td></tr>
+            <tr><td><code>lengthSeconds</code></td><td><code>get_creator_videos</code></td><td>t+88.47s（<code>0</code>→<code>22</code>）</td><td><span class="ev ev-infer">早期指示</span></td><td>比真完成早 6.9s；取整口径与 <code>videoDurationMs</code> 不一致</td></tr>
+            <tr><td><code>thumbnailStatus</code></td><td><code>upload/feedback</code></td><td>t+87.02s</td><td><span class="ev ev-real">封面专用</span></td><td>只出现 1 帧，<b>错过就没了</b>；比真完成早 8.4s</td></tr>
+            <tr><td><b><code>uploadStatus</code></b></td><td><b><code>upload/feedback</code></b></td><td><b>t+95.39s</b></td><td><span class="ev ev-real">★ 主判据</span></td><td><code>SUCCESS</code> + 附带可观看链接，<b>本链路最可靠</b></td></tr>
+            <tr><td><code>fractionCompleted</code></td><td><code>upload/feedback</code></td><td>t+95.39s（<code>0</code>→<code>1</code>）</td><td><span class="ev ev-real">同上</span></td><td><b>与 <code>uploadStatus</code> 同一帧翻转</b>，无 1%~99% 中间值，纯二值</td></tr>
+            <tr><td><code>status</code> / <code>videoDurationMs</code></td><td><code>get_creator_videos</code></td><td>t+96.39s（<code>PROCESSED</code> / <code>21066</code>）</td><td><span class="ev ev-real">交叉验证</span></td><td>比 feedback 晚 1.0s，适合做双重确认</td></tr>
+        </table>
+        </div>
+
+        <div class="callout c-ok">
+            <b>结论：本链路盯 <code>feedback.uploadStatus == "SUCCESS"</code> 即可，用 <code>status == VIDEO_STATUS_PROCESSED</code> 兜底交叉验证。</b><br>
+            与姊妹篇的分歧要记牢：<b>就地编辑（<code>edit_video</code>）必须用 <code>get_video_processing_status</code>，feedback 会骗人；剪辑另存（<code>edit_video_as_new</code>）反过来，feedback 才是主判据、而 <code>get_video_processing_status</code> 根本不会被调用。</b>
+            <span class="ev ev-real">抓包实证</span>
+        </div>
+
+        <div class="callout c-bad">
+            <b>⚠️ 对现有 <code>request-rules.json</code> 的直接影响。</b>
+            配置里有一条靠文本匹配触发的重发规则：
+            <pre style="margin:8px 0;">"responseTrigger": { "triggerUrl": "**/youtubei/v1/upload/feedback*",
+                     "when": "hop == 0 && match(text, '已处理 ([5-9][0-9]|100)%')" }</pre>
+            在本链路上，<code>fractionCompleted</code> 是<b>纯二值</b>（0 → 1），文案只有「已开始处理。」和「已处理 100%。」两种，<b>不存在 50%~99% 的中间文案</b>。所以该正则实际等价于「只匹配 100%」，会在 <b>t+95.39s</b> 触发——恰好等于真实完成时刻，<b>本链路上是准确的</b>。但若同一套规则用在<b>就地编辑</b>链路，feedback 从头就报 100%，会在流程刚开始时误触发。<span class="ev ev-real">抓包实证</span> + <span class="ev ev-infer">合理推断</span>
+        </div>
+    </div>
+</section>
+
+<!-- ========== 八、发布收尾 ========== -->
+<section>
+    <h2>八、发布收尾 —— <code>metadata_update</code> ×2</h2>
+
+    <div class="card">
+        <h3 style="margin-top:0;">8.1 两次请求的差异（同一端点，两个不同按钮）</h3>
+        <div class="scroll-x">
+        <table>
+            <tr><th></th><th>第 1 次</th><th>第 2 次</th></tr>
+            <tr><td>时刻 / 耗时</td><td>t+119.40s / 1,794 ms<br><span class="muted">响应 t+121.25s</span></td><td>t+122.61s / 2,659 ms<br><span class="muted">响应 t+125.31s</span></td></tr>
+            <tr><td>体积</td><td>8,462 B</td><td>8,522 B</td></tr>
+            <tr><td>公共字段</td><td colspan="2"><code>encryptedVideoId:"jq6KD5DxhZA"</code> · <code>flowType:"MDE_FLOW_TYPE_UPLOAD"</code> · <code>videoReadMask</code>（<b>2,945 字符</b>的字符串化掩码）· <code>attestationResponseData</code>（BotGuard，4.1 KB）</td></tr>
+            <tr><td>差异字段</td><td><code>madeForKids: {operation:"MDE_MADE_FOR_KIDS_UPDATE_OPERATION_SET", newMfk:"MDE_MADE_FOR_KIDS_TYPE_NOT_MFK"}</code></td><td><code>privacyState: {newPrivacy:"PRIVATE"}</code><br><code>draftState: {operation:"MDE_DRAFT_STATE_UPDATE_OPERATION_REMOVE_DRAFT_STATE"}</code></td></tr>
+            <tr><td>响应</td><td><code>overallResult:{resultCode:"UPDATE_SUCCESS"}</code><br><code>madeForKids:{success:true}</code></td><td><code>overallResult:{resultCode:"UPDATE_SUCCESS"}</code><br><code>privacy:{success:true}</code> · <code>draftState:{success:true}</code></td></tr>
+            <tr><td>响应体积</td><td>21,944 B</td><td>21,999 B</td></tr>
+            <tr><td>对应 UI 动作</td><td>「观众设置」→ 选<b>「不是儿童内容」</b> <span class="ev ev-infer">推断</span></td><td>点<b>「保存 / 发布」</b> <span class="ev ev-infer">推断</span></td></tr>
+        </table>
+        </div>
+        <p class="muted"><code>flowType = MDE_FLOW_TYPE_UPLOAD</code> —— 尽管视频来自编辑器，Studio 仍把它当成「上传流程」的详细信息对话框来走。这也佐证第二章那条推断：<b>新实体在服务端被视作一次普通上传</b>。<span class="ev ev-real">抓包实证</span></p>
+        <p class="muted"><code>attestationResponseData</code> 两次的 <code>challenge</code> <b>完全相同</b>（<code>c=1786672941&t=21600</code>，即挑战有效期 6 小时），但 <code>webResponse</code> 不同——挑战复用、响应每次现算。<span class="ev ev-real">抓包实证</span></p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">8.2 新视频元数据全量演进（8 个采样点）</h3>
+        <div class="scroll-x">
+        <table>
+            <tr><th>时刻</th><th><code>status</code></th><th><code>privacy</code></th><th><code>draftStatus</code></th><th><code>lengthSeconds</code></th><th><code>videoDurationMs</code></th><th><code>inlineEditProcessingStatus</code></th></tr>
+            <tr><td>t+5.02s</td><td><code>UPLOADED</code></td><td><code>PRIVATE</code></td><td><code>DRAFT_STATUS_PUBLIC</code></td><td><code>0</code></td><td><span class="muted">—</span></td><td><code>UNEDITED</code></td></tr>
+            <tr><td>t+6.16s</td><td><code>UPLOADED</code></td><td><code>PRIVATE</code></td><td><code>DRAFT_STATUS_PUBLIC</code></td><td><code>0</code></td><td><span class="muted">—</span></td><td><code>UNEDITED</code></td></tr>
+            <tr><td><b>t+88.47s</b></td><td><code>UPLOADED</code></td><td><code>PRIVATE</code></td><td><code>DRAFT_STATUS_PUBLIC</code></td><td><b><code>22</code></b></td><td><span class="muted">—</span></td><td><code>UNEDITED</code></td></tr>
+            <tr><td>t+89.70s</td><td><code>UPLOADED</code></td><td><code>PRIVATE</code></td><td><code>DRAFT_STATUS_PUBLIC</code></td><td><code>22</code></td><td><span class="muted">—</span></td><td><code>UNEDITED</code></td></tr>
+            <tr><td><b>t+96.39s</b></td><td><b><code>PROCESSED</code></b></td><td><code>PRIVATE</code></td><td><code>DRAFT_STATUS_PUBLIC</code></td><td><code>22</code></td><td><b><code>21066</code></b></td><td><code>UNEDITED</code></td></tr>
+            <tr><td>t+97.77s</td><td><code>PROCESSED</code></td><td><code>PRIVATE</code></td><td><code>DRAFT_STATUS_PUBLIC</code></td><td><code>22</code></td><td><code>21066</code></td><td><code>UNEDITED</code></td></tr>
+            <tr><td>t+122.52s</td><td><code>PROCESSED</code></td><td><code>PRIVATE</code></td><td><code>DRAFT_STATUS_PUBLIC</code></td><td><code>22</code></td><td><code>21066</code></td><td><code>UNEDITED</code></td></tr>
+            <tr><td>t+124.08s</td><td><code>PROCESSED</code></td><td><code>PRIVATE</code></td><td><code>DRAFT_STATUS_PUBLIC</code></td><td><code>22</code></td><td><code>21066</code></td><td><code>UNEDITED</code></td></tr>
+        </table>
+        </div>
+        <p class="muted">恒定不变的字段：<code>title = "Untitled video"</code> · <code>timeCreatedSeconds = 1786673139</code> · <code>timePublishedSeconds = 0</code> · <code>originalFilename = ""</code>（空串）· <code>thumbnailDetails</code> 始终有值。</p>
+        <div class="callout c-warn" style="margin-bottom:0;">
+            <b>注意 <code>draftStatus</code> 在最后一次采样（t+124.08s）仍是 <code>DRAFT_STATUS_PUBLIC</code>。</b> 而去草稿的写操作在 t+122.60s 已返回 <code>success:true</code>。两种解释：<b>①</b> <code>DRAFT_STATUS_PUBLIC</code> 这个枚举名的含义是「草稿状态=公开可见」而非「处于草稿」；<b>②</b> 列表侧读到的是尚未刷新的缓存。本次数据<b>不足以区分</b>——录制在 t+133.8s 就结束了，没有更晚的采样点。<span class="ev ev-none">未验证</span>
+        </div>
+    </div>
+</section>
+
+<!-- ========== 九、三条链路横向对比 ========== -->
+<section>
+    <h2>九、三条链路横向对比</h2>
+    <div class="card">
+        <div class="scroll-x">
+        <table>
+            <tr><th>维度</th><th>上传新视频<br><span class="muted">《上传流程分析》</span></th><th>就地编辑<br><span class="muted">《视频编辑流程分析》</span></th><th><b>剪辑另存为新视频</b><br><span class="muted">本篇</span></th></tr>
+            <tr><td>写操作端点</td><td><code>upload/studio</code> + <code>upload/createvideo</code></td><td><code>video_editor/edit_video</code></td><td><b><code>video_editor/edit_video_as_new</code></b></td></tr>
+            <tr><td>入口页</td><td>上传对话框</td><td><code>/video/&lt;id&gt;/editor</code></td><td><b><code>/video/&lt;id&gt;/clips</code></b></td></tr>
+            <tr><td>是否产生新 videoId</td><td>✅ 是</td><td>❌ 否（就地改）</td><td><b>✅ 是</b>（<code>destinationVideoId</code>）</td></tr>
+            <tr><td>需要上传字节</td><td>✅ 需要（Scotty 通道）</td><td>❌ 不需要</td><td><b>❌ 不需要</b>（服务端从源视频复制）</td></tr>
+            <tr><td><code>frontendUploadId</code> 前缀</td><td><code>innertube_studio:</code></td><td>复用上传期的</td><td><b><code>innertube_editor:</code></b></td></tr>
+            <tr><td>并发控制</td><td>—</td><td><code>baseVersion</code> 乐观锁</td><td><b>无</b></td></tr>
+            <tr><td>主进度源</td><td><code>upload/feedback</code></td><td><code>get_video_processing_status</code><br><span class="muted">（feedback <b>失灵</b>）</span></td><td><b><code>upload/feedback</code></b><br><span class="muted">（<code>get_video_processing_status</code> 不出现）</span></td></tr>
+            <tr><td>收敛标志</td><td><code>uploadStatus:SUCCESS</code></td><td><code>EDITED</code> + <code>lastPublishedEditVersion</code>+1</td><td><b><code>uploadStatus:SUCCESS</code> + <code>fractionCompleted:1</code></b></td></tr>
+            <tr><td>轮询间隔</td><td>—</td><td>~3.5 s</td><td><b>~2.3 s</b>（服务端 <code>timeoutMs=2000</code>）</td></tr>
+            <tr><td>本次样本耗时</td><td>—</td><td>218.1 s（20 s / 640×360 视频）</td><td><b>95.4 s</b>（21 s 成品）</td></tr>
+            <tr><td><code>originalFilename</code></td><td>真实文件名</td><td>保留原值（<code>"A.mp4"</code>）</td><td><b>空串</b></td></tr>
+            <tr><td>发布收尾</td><td>详细信息对话框</td><td>无（原视频已发布）</td><td><b>详细信息对话框</b>（<code>flowType=MDE_FLOW_TYPE_UPLOAD</code>）</td></tr>
+        </table>
+        </div>
+        <p class="muted">一句话记忆：<b>「另存为新」= 服务端侧的复制 + 转码，走上传态的反馈通道，但不需要任何字节上传。</b>它在网络层的形态更接近「上传」而不是「编辑」。<span class="ev ev-infer">合理推断</span></p>
+    </div>
+</section>
+
+<!-- ========== 十、自动化配方 ========== -->
+<section>
+    <h2>十、用 macro 拦截器自动化该链路</h2>
+
+    <div class="card">
+        <h3 style="margin-top:0;">配方 1 · 复现本次抓包（只观测、不改写）</h3>
+        <pre>{
+  <span class="k">"enabled"</span>: <span class="s">true</span>,
+  <span class="k">"record"</span>: {
+    <span class="k">"enabled"</span>: <span class="s">true</span>,
+    <span class="k">"urlPattern"</span>: <span class="s">"*"</span>,
+    <span class="k">"includeBody"</span>: <span class="s">true</span>,
+    <span class="k">"saveBodies"</span>: [
+      { <span class="k">"urlPattern"</span>: <span class="s">"https://studio.youtube.com/youtubei/v1/*"</span>, <span class="k">"request"</span>: <span class="s">true</span>, <span class="k">"response"</span>: <span class="s">true</span> }
+    ]
+  },
+  <span class="k">"sections"</span>: { <span class="k">"resends"</span>: <span class="s">false</span>, <span class="k">"blocks"</span>: <span class="s">false</span> }   <span class="c"># ★ 关掉改写，保证基线纯净</span>
+}</pre>
+        <p class="muted">这正是本次采样用的配置。<code>sections</code> 两个分闸关掉后，时间线里<b>零个 <code>x-macro</code> 标记头</b>，数据可作基线。注意 <code>record</code> 独立于顶层 <code>enabled</code>，但 <code>saveBodies</code> 的 URL 前缀决定了落盘范围——本次 93/93 精确命中。</p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">配方 2 · 被动捕获新视频 ID（captures 支路）</h3>
+        <pre>{
+  <span class="k">"captures"</span>: [
+    {
+      <span class="k">"_注"</span>: <span class="s">"从 edit_video_as_new 响应体取新视频 ID 存进变量池"</span>,
+      <span class="k">"urlPattern"</span>: <span class="s">"https://studio.youtube.com/youtubei/v1/video_editor/edit_video_as_new*"</span>,
+      <span class="k">"extract"</span>: {
+        <span class="k">"newVideoId"</span>:   { <span class="k">"fromBody"</span>: <span class="s">"destinationVideoId"</span> },
+        <span class="k">"editExecStatus"</span>: { <span class="k">"fromBody"</span>: <span class="s">"executionStatus"</span> }
+      }
+    }
+  ]
+}</pre>
+        <p class="muted">此后任何 <code>resends</code> 都能用 <code>{{newVideoId}}</code> 引用它。<span class="ev ev-none">未验证</span>（本次会话 <code>captures</code> 未针对该端点配置，仅按手册语法给出）</p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">配方 3 · 处理完成时触发下一步（resends + responseTrigger.when）</h3>
+        <pre>{
+  <span class="k">"resends"</span>: [
+    {
+      <span class="k">"_注"</span>: <span class="s">"新视频转码完成后自动干下一件事"</span>,
+      <span class="k">"urlPattern"</span>: <span class="s">"https://studio.youtube.com/youtubei/v1/video_manager/metadata_update*"</span>,
+      <span class="k">"setHeaders"</span>: { <span class="k">"x-macro"</span>: <span class="s">"done"</span> },
+      <span class="k">"responseTrigger"</span>: {
+        <span class="k">"triggerUrl"</span>: <span class="s">"**/youtubei/v1/upload/feedback*"</span>,
+        <span class="k">"when"</span>: <span class="s">"hop == 0 &amp;&amp; contains(text, '\"uploadStatus\":\"SUCCESS\"')"</span>,
+        <span class="k">"extract"</span>: { <span class="k">"doneVideoId"</span>: { <span class="k">"fromBody"</span>: <span class="s">"continuationContents.0.uploadFeedbackItemContinuation.id.videoId"</span> } }
+      },
+      <span class="k">"dedupeMs"</span>: <span class="s">600000</span>       <span class="c"># ★ 必须去重：完成后还会重复轮询 15 次，每次都带 SUCCESS</span>
+    }
+  ]
+}</pre>
+        <div class="callout c-warn" style="margin-bottom:0;">
+            <b>两个必须注意的点：</b>
+            <ul class="tight">
+                <li><b><code>dedupeMs</code> 不能省。</b> 完成帧之后 feedback 还会以完全相同的响应重复 15 次（t+98.95s ~ t+133.81s），不去重会连触发 16 遍。</li>
+                <li><b>别用「已处理 100%」文本做判据。</b> 本链路虽然它与 <code>SUCCESS</code> 同帧，但换成就地编辑链路就会从头误触发。判 <code>uploadStatus:SUCCESS</code> 更稳。</li>
+            </ul>
+            <span class="ev ev-real">抓包实证</span>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">配方 4 · 解析落盘体时先探 gzip</h3>
+        <pre><span class="c">// dumps 里的 .json 未必真是 JSON —— log_event 落的是 gzip</span>
+<span class="k">import</span> zlib <span class="k">from</span> <span class="s">'node:zlib'</span>;
+<span class="k">const</span> readBody = (f) => {
+    <span class="k">const</span> buf = fs.readFileSync(path.join(<span class="s">'dumps'</span>, f));
+    <span class="k">const</span> raw = (buf[<span class="s">0</span>] === <span class="s">0x1f</span> && buf[<span class="s">1</span>] === <span class="s">0x8b</span>) ? zlib.gunzipSync(buf) : buf;  <span class="c">// ★ 探 magic</span>
+    <span class="k">try</span> { <span class="k">return</span> JSON.parse(raw.toString(<span class="s">'utf8'</span>)); } <span class="k">catch</span> { <span class="k">return</span> raw; }
+};</pre>
+        <p class="muted">否则批量脚本会在 <code>log_event</code> 上静默失败——它的 <code>Content-Type</code> 声明 <code>application/json</code>，后缀也是 <code>.json</code>，只有前 4 字节暴露真实格式。<span class="ev ev-real">抓包实证</span></p>
+    </div>
+</section>
+
+<!-- ========== 十一、边界 ========== -->
+<section>
+    <h2>十一、边界与未验证项</h2>
+    <div class="card">
+        <div class="scroll-x">
+        <table>
+            <tr><th>项</th><th>状态</th><th>说明</th></tr>
+            <tr><td><code>outroExternalVideoId</code>（片尾）</td><td><span class="ev ev-none">未验证</span></td><td>本次只用了 <code>introExternalVideoId</code>。字段名按 <code>introOutroVideos</code> 这个容器名推断存在，未观测</td></tr>
+            <tr><td>多段裁剪</td><td><span class="ev ev-none">未验证</span></td><td><code>videoSegments</code> 是数组，本次只 1 段。多段是否等价于「删除中间片段后拼接」未测</td></tr>
+            <tr><td>片头 <code>teqCYHnGuY4</code> 的真实时长</td><td><span class="ev ev-infer">推断 ≈20.05s</span></td><td>由 <code>21066 − 1017</code> 反推。该视频的元数据本次未被单独查询</td></tr>
+            <tr><td><code>draftStatus</code> 的最终值</td><td><span class="ev ev-none">未验证</span></td><td>去草稿成功后仍读到 <code>DRAFT_STATUS_PUBLIC</code>，录制在 11 秒后结束，无更晚采样</td></tr>
+            <tr><td>1080p / 4K 转码</td><td><span class="ev ev-none">未验证</span></td><td>全程 <code>UNAVAILABLE</code>。源片可能就是低分辨率，也可能高清档在 133.8s 之后才排队——本次录制窗口内未见</td></tr>
+            <tr><td>失败路径</td><td><span class="ev ev-none">未验证</span></td><td>本次 0 失败。<code>executionStatus</code> 的其他枚举值、转码失败时 feedback 的形态均未观测</td></tr>
+            <tr><td>「设观众 / 发布」的按钮映射</td><td><span class="ev ev-infer">合理推断</span></td><td>由请求字段反推 UI 动作，未截图核对；但 <code>madeForKids</code> / <code>privacyState</code>+<code>draftState</code> 的字段语义是确定的</td></tr>
+            <tr><td>详细信息对话框的打开时刻</td><td><span class="ev ev-infer">合理推断</span></td><td>t+96.5s 预览起播、t+121.3s 拉播放列表，说明对话框在这段区间内已打开；具体点击时刻无请求可证</td></tr>
+            <tr><td>源视频 <code>86tWkG1GoEQ</code> 的时长</td><td><span class="ev ev-none">未验证</span></td><td>剪辑器时间轴缩略图有 15 个点、步进 1273ms、末点 19097ms，暗示 ≈19~20 秒，但未取到该字段</td></tr>
+        </table>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">11.1 数据利用率自查 —— 本文档用掉了多少抓到的数据</h3>
+        <div class="scroll-x">
+        <table>
+            <tr><th>资产</th><th>总量</th><th>本文档引用</th><th>未引用部分</th></tr>
+            <tr><td>时间线条目</td><td>222（111 请求 + 111 响应）</td><td>全部纳入统计表；<b>逐条展开 23 个端点</b></td><td>各请求的完整 <code>reqHeaders</code>（除主链路外未逐一列出）</td></tr>
+            <tr><td>落盘 body</td><td>186 个 / 1,441 KB</td><td>主链路 2 个 + feedback 54 个 + metadata_update 4 个 + 列表类 20 余个 = <b>约 80 个</b></td><td><code>get_creator_videos</code> 的 104~107 字段 mask 全文、<code>get_creator_channels</code> 的频道能力表（各 20 KB）</td></tr>
+            <tr><td>最大响应体</td><td>357 KB（<code>get_creator_videos</code> t+13.79s，24 个视频详情）</td><td>只用了「返回 24 条」这一事实</td><td>24 个视频的完整元数据未展开（与本链路无关）</td></tr>
+            <tr><td>枚举值</td><td>—</td><td><code>EDIT_EXECUTION_STATUS_*</code> / <code>UPLOAD_CHECKS_*</code> / <code>PROCESSING_RESOLUTION_STATUS_*</code> / <code>MDE_*</code> / <code>VIDEO_STATUS_*</code> / <code>CREATOR_COMPARISON_*</code></td><td><code>frameworkUpdates</code> 内的实体变更流未解析</td></tr>
+        </table>
+        </div>
+        <p class="muted">未引用的主要是<b>与本链路无关的页面装饰数据</b>（频道能力、批量操作探测、社交建议、其他视频详情）。主链路相关的每一个字段都已展开。</p>
+    </div>
+</section>
+
+<div class="foot">
+    生成于 2026-08-14 · 数据来源 <code>timeline-replay-20260814-100531351.jsonl</code> + <code>rec-index-20260814-100531351.jsonl</code><br>
+    姊妹篇：《YouTube视频编辑流程分析.html》（就地编辑 <code>edit_video</code>）·《YouTube上传流程分析.html》·《YouTube视频生命周期与转码存储.html》·《黑盒逆向分析方法论.html》
+</div>
+
+</div>
+</body>
+</html>
