@@ -92,6 +92,11 @@
     ul.tight li { margin: 3px 0; }
     .foot { margin-top: 50px; text-align: center; color: var(--muted); font-size: 12.5px; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    details { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 10px 0; background: #fafcfc; }
+    details summary { cursor: pointer; font-weight: 600; color: var(--deep); font-size: 14px; }
+    details summary:hover { color: var(--primary); }
+    details[open] summary { margin-bottom: 8px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+    details pre { margin: 8px 0 0; white-space: pre-wrap; word-break: break-all; }
     @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } .kv { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -121,6 +126,7 @@
             <div class="lbl">客户端版本</div><div>innertube <code>clientName=62</code>（WEB_CREATOR），<code>clientVersion=1.20260810.05.00</code>，页面标签 <code>youtube.studio.web_20260810_05_RC00</code>，<code>X-YouTube-Page-CL=962176265</code></div>
             <div class="lbl">浏览器</div><div>Chrome 151.0.7922.76 / Windows 10 / 1280×720 / <code>hl=zh-CN</code> <code>gl=SG</code> <code>Asia/Shanghai</code></div>
         </div>
+        <p class="muted" style="margin-bottom:6px;"><b>离线自足</b>：正文为可读性截断了长字段，<b>第十二章附录补齐了全部影响请求构造的原文</b>（104 字段主掩码 · 6 种 mask 变体 · 9 个辅助端点请求体 · 26 个请求头 · 鉴权凭据速查）。只拿这份 HTML 也能理解链路并写自动化；需核对数字或深挖非主链路响应时再配合仓库原始文件。</p>
         <p class="muted">与姊妹篇《YouTube 视频编辑流程分析》的关键差异：那篇是<b>就地编辑</b>（<code>edit_video</code>，改动落在原视频上、走 <code>baseVersion</code> 乐观锁 + <code>get_video_processing_status</code> 轮询）；<b>本篇是「另存为新视频」</b>（<code>edit_video_as_new</code>，产生一个全新视频实体、走 <code>upload/feedback</code> 轮询）。两条链路的<b>进度信号完全不同</b>，第六、七章有正面对比——<b>照搬姊妹篇的结论会判断错</b>。</p>
     </div>
 
@@ -743,6 +749,243 @@ videoDurationMs = <span class="s">21066</span> ms
         </table>
         </div>
         <p class="muted">未引用的主要是<b>与本链路无关的页面装饰数据</b>（频道能力、批量操作探测、社交建议、其他视频详情）。主链路相关的每一个字段都已展开。</p>
+    </div>
+</section>
+
+<!-- ========== 十二、附录 ========== -->
+<section>
+    <h2>十二、附录：原始字段全文（离线自足所需）</h2>
+
+    <div class="callout c-info">
+        <b>本章目的：让这份文档<u>脱离仓库也能独立使用</u>。</b> 正文为可读性对长字段做了截断（全文共 34 处 <code>…</code>），本附录把其中<b>会影响请求构造</b>的部分补成全文。仍未附全文的只有两类：<b>①</b> 一次性会话凭据（附结构与长度，值本身不可复用）；<b>②</b> 与本链路无关的大响应体（见 11.1 数据利用率表，需要时按第一章脚本自取）。
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">12.1 主掩码 <code>videoReadMask</code> —— 104 字段全文</h3>
+        <p class="muted" style="margin-top:0;">
+            <b>一份掩码，三处复用</b>：<code>metadata_update</code> 两次请求的 <code>videoReadMask</code> <b>逐字相同</b>，且与 <code>get_creator_videos</code> 最常用的那个 <code>mask</code>（13 次调用中占 8 次）<b>也完全相同</b>——2,945 字符 / 104 个顶层字段。可视为 Studio 的「标准视频读掩码」。<span class="ev ev-real">抓包实证</span>
+        </p>
+        <p class="muted">注意它在 <code>metadata_update</code> 里是<b>字符串化的 JSON</b>（值为一个 JSON 文本），而在 <code>get_creator_videos</code> 里是<b>原生对象</b>。解析脚本要对两种形态都做归一化。</p>
+        <details open>
+            <summary>▸ <code>videoReadMask</code> 全文（2,945 字符，可直接复制）</summary>
+            <pre>{"metadataLanguage":{"all":true},"notification":{"all":true},"status":true,"statusDetails":{"all":true},"ownedClaimDetails":{"all":true},"thumbnailDetails":{"all":true},"videoId":true,"permissions":{"all":true},"origin":true,"inlineEditProcessingStatus":true,"monetization":{"all":true},"allRestrictions":{"all":true},"videoPrechecks":{"all":true},"audienceRestriction":{"all":true},"mfkSettings":{"all":true},"selfCertification":{"all":true},"videoStreamUrl":true,"visibility":{"all":true},"shorts":{"all":true},"responseStatus":{"all":true},"contentType":true,"channelId":true,"features":{"all":true},"draftStatus":true,"brandDealVideoLink":{"all":true},"activeBrandDealVideoLinks":{"all":true},"audioLanguage":{"all":true},"videoAdvertiserSpecificAgeGates":{"all":true},"claimDetails":{"all":true},"commentsDisabledInternally":true,"livestream":{"all":true},"music":{"all":true},"premiere":{"all":true},"timePublishedSeconds":true,"uncaptionedReason":true,"remix":{"all":true},"contentOwnershipModelSettings":{"all":true},"creatorInitiatedVideoChannelLinks":{"all":true},"releaseInfo":{"all":true},"podcastRssMetadata":{"all":true},"googleAdsVideoLinks":{"all":true},"alteredContentSettings":{"all":true},"collaboration":{"all":true},"videoResolutions":{"all":true},"publicLivestream":{"all":true},"publicPremiere":{"all":true},"thumbnailEditorState":{"all":true},"title":true,"videoCreatorExperiment":{"all":true},"lengthSeconds":true,"tvfilmMetadata":{"all":true},"privacy":true,"shareUrl":true,"scheduledPublishingDetails":{"all":true},"privateShare":{"all":true},"sponsorsOnly":{"all":true},"superfansOnly":{"all":true},"unlistedExpired":true,"videoTrailers":{"all":true},"isPaygated":true,"regionalInfos":{"all":true},"suggestions":{"all":true},"tvType":{"all":true},"genres":{"all":true},"episode":{"all":true},"titleDetails":{"all":true},"copyrightSummary":{"all":true},"productSelection":{"all":true},"productAutotaggingSettings":{"all":true},"videoLinkageShortsAttribution":{"all":true},"allowEmbed":true,"allowRatings":true,"ageRestriction":true,"category":true,"commentFilter":true,"commentSettings":{"all":true},"crowdsourcingEnabled":true,"dateRecorded":{"all":true},"defaultCommentSortOrder":true,"description":true,"descriptionFormattedString":{"all":true},"gameTitle":{"all":true},"license":true,"liveChat":{"all":true},"location":{"all":true},"paidProductPlacement":true,"paidPoliticalContent":{"all":true},"publishing":{"all":true},"tags":{"all":true},"titleFormattedString":{"all":true},"videoDurationMs":true,"viewCountIsHidden":true,"autoChapterSettings":{"all":true},"autoPlacesMentionedSettings":{"all":true},"videoArtworkEditorState":{"all":true},"learningConceptSettings":{"all":true},"videoEditorProject":{"videoDimensions":{"all":true}},"originalFilename":true,"timeCreatedSeconds":true,"files":{"all":true},"adSettings":{"all":true},"monetizedStatus":true,"serializedShareEntity":true,"publicMetrics":{"all":true}}</pre>
+        </details>
+        <p class="muted">正文第八章引用的字段（<code>status</code> / <code>privacy</code> / <code>draftStatus</code> / <code>lengthSeconds</code> / <code>videoDurationMs</code> / <code>inlineEditProcessingStatus</code> / <code>title</code> / <code>timeCreatedSeconds</code> / <code>originalFilename</code>）均在此掩码内——<b>照抄这份掩码即可拿到第八章那张演进表的全部字段</b>。</p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">12.2 <code>get_creator_videos</code> 的另外 5 种掩码变体</h3>
+        <p class="muted" style="margin-top:0;">13 次调用共用了 <b>6 种</b>不同掩码。#1 即上节的 104 字段主掩码（8 次）；其余 5 种各用 1 次，对应页面上不同的渲染需求：</p>
+        <div class="scroll-x">
+        <table>
+            <tr><th>#</th><th>字符数</th><th>字段数</th><th>使用时刻</th><th>用途推断</th></tr>
+            <tr><td>1</td><td>2,945</td><td>104</td><td>t+4.21 / 5.06 / 87.05 / 88.57 / 95.43 / 96.50 / 121.41 / 122.58s（<b>8 次</b>，多为 <code>criticalRead</code>）</td><td>新视频状态轮询（与 <code>videoReadMask</code> 同）</td></tr>
+            <tr><td>2</td><td>1,699</td><td>61</td><td>t+12.66s（<b>24 个 videoId</b>）</td><td>片头候选列表批量渲染</td></tr>
+            <tr><td>3</td><td>487</td><td>19</td><td>t+12.66s（2 个 videoId）</td><td>轻量卡片（含 <code>metrics</code>）</td></tr>
+            <tr><td>4</td><td>1,722</td><td>62</td><td>t+12.66s（1 个 videoId）</td><td>= #2 再加 <code>metrics</code></td></tr>
+            <tr><td>5</td><td>3,161</td><td>107</td><td>t+14.64s（<code>86tWkG1GoEQ</code> 源视频）</td><td><b>剪辑器专用</b>：独有 <code>shotBoundaryMs</code> / <code>accurateMaxFps</code> / <code>editWillDowngrade</code> / <code>highlightMarkers</code> / <code>videoTranscriptFeatures</code></td></tr>
+            <tr><td>6</td><td>1,640</td><td>60</td><td>t+14.64s（<code>HbGsIRkiqtg</code>）</td><td>= #2 去掉 <code>videoEditorProject</code> 等</td></tr>
+        </table>
+        </div>
+        <div class="callout c-key">
+            <b>掩码 #5 是逆向剪辑器能力的钥匙。</b> 它独有的 <code>videoEditorProject</code> 子字段揭示了服务端会为编辑器提供：<code>shotBoundaryMs</code>（镜头边界，即自动分镜点）· <code>accurateMaxFps</code>（精确帧率）· <code>editWillDowngrade</code>（<b>本次编辑是否会导致画质降级</b>）· <code>videoEditEligibility</code>（可编辑性）· <code>videoDimensions</code>。想做「剪辑前预检」的自动化，就查这个掩码。<span class="ev ev-real">抓包实证</span>（字段存在性）+ <span class="ev ev-infer">合理推断</span>（各字段语义）
+        </div>
+        <details>
+            <summary>▸ mask #2 全文（1,699 字符 / 61 字段）—— 片头候选列表批量渲染</summary>
+            <pre>{"videoId":true,"title":true,"status":true,"thumbnailDetails":{"all":true},"permissions":{"all":true},"videoEditorProject":{"videoEditEligibility":{"all":true}},"responseStatus":{"all":true},"channelId":true,"lengthSeconds":true,"livestream":{"all":true},"publicLivestream":{"all":true},"origin":true,"premiere":{"all":true},"publicPremiere":{"all":true},"draftStatus":true,"downloadUrl":true,"watchUrl":true,"shareUrl":true,"features":{"all":true},"collaboration":{"all":true},"timeCreatedSeconds":true,"timePublishedSeconds":true,"privacy":true,"contentOwnershipModelSettings":{"all":true},"contentType":true,"publicShorts":{"all":true},"podcastRssMetadata":{"all":true},"videoLinkageShortsAttribution":{"all":true},"alteredContentSettings":{"all":true},"superfansOnly":{"all":true},"tvfilmMetadata":{"all":true},"videoCreatorExperiment":{"all":true},"statusDetails":{"all":true},"description":true,"inlineEditProcessingStatus":true,"titleFormattedString":{"all":true},"descriptionDetails":{"all":true},"descriptionFormattedString":{"all":true},"titleDetails":{"all":true},"videoDurationMs":true,"publicMetrics":{"all":true},"audienceRestriction":{"all":true},"releaseInfo":{"all":true},"allRestrictions":{"all":true},"videoResolutions":{"all":true},"monetization":{"all":true},"videoPrechecks":{"all":true},"mfkSettings":{"all":true},"selfCertification":{"all":true},"videoStreamUrl":true,"visibility":{"all":true},"shorts":{"all":true},"thumbnailEditorState":{"all":true},"scheduledPublishingDetails":{"all":true},"privateShare":{"all":true},"sponsorsOnly":{"all":true},"unlistedExpired":true,"videoTrailers":{"all":true},"remix":{"isSource":true},"isPaygated":true,"regionalInfos":{"all":true}}</pre>
+        </details>
+        <details>
+            <summary>▸ mask #3 全文（487 字符 / 19 字段）—— 轻量卡片</summary>
+            <pre>{"videoId":true,"title":true,"status":true,"thumbnailDetails":{"all":true},"permissions":{"all":true},"videoEditorProject":{"videoEditEligibility":{"all":true}},"responseStatus":{"all":true},"channelId":true,"publicMetrics":{"all":true},"watchUrl":true,"contentOwnershipModelSettings":{"all":true},"livestream":{"all":true},"publicLivestream":{"all":true},"origin":true,"premiere":{"all":true},"publicPremiere":{"all":true},"contentType":true,"metrics":{"all":true},"lengthSeconds":true}</pre>
+        </details>
+        <details>
+            <summary>▸ mask #4 全文（1,722 字符 / 62 字段）—— #2 + <code>metrics</code></summary>
+            <pre>{"videoId":true,"title":true,"status":true,"thumbnailDetails":{"all":true},"permissions":{"all":true},"videoEditorProject":{"videoEditEligibility":{"all":true}},"responseStatus":{"all":true},"channelId":true,"lengthSeconds":true,"livestream":{"all":true},"publicLivestream":{"all":true},"origin":true,"premiere":{"all":true},"publicPremiere":{"all":true},"draftStatus":true,"downloadUrl":true,"watchUrl":true,"shareUrl":true,"features":{"all":true},"collaboration":{"all":true},"timeCreatedSeconds":true,"timePublishedSeconds":true,"privacy":true,"contentOwnershipModelSettings":{"all":true},"contentType":true,"publicShorts":{"all":true},"podcastRssMetadata":{"all":true},"videoLinkageShortsAttribution":{"all":true},"alteredContentSettings":{"all":true},"superfansOnly":{"all":true},"tvfilmMetadata":{"all":true},"videoCreatorExperiment":{"all":true},"statusDetails":{"all":true},"description":true,"inlineEditProcessingStatus":true,"titleFormattedString":{"all":true},"descriptionDetails":{"all":true},"descriptionFormattedString":{"all":true},"titleDetails":{"all":true},"videoDurationMs":true,"publicMetrics":{"all":true},"audienceRestriction":{"all":true},"releaseInfo":{"all":true},"allRestrictions":{"all":true},"videoResolutions":{"all":true},"monetization":{"all":true},"videoPrechecks":{"all":true},"mfkSettings":{"all":true},"selfCertification":{"all":true},"videoStreamUrl":true,"visibility":{"all":true},"shorts":{"all":true},"thumbnailEditorState":{"all":true},"scheduledPublishingDetails":{"all":true},"privateShare":{"all":true},"sponsorsOnly":{"all":true},"unlistedExpired":true,"videoTrailers":{"all":true},"remix":{"isSource":true},"isPaygated":true,"regionalInfos":{"all":true},"metrics":{"all":true}}</pre>
+        </details>
+        <details>
+            <summary>▸ <b>mask #5 全文（3,161 字符 / 107 字段）—— 剪辑器专用，含分镜/帧率/降级预判</b></summary>
+            <pre>{"title":true,"videoId":true,"videoDurationMs":true,"adSettings":{"all":true},"videoStreamUrl":true,"livestream":{"all":true},"videoEditorProject":{"shotBoundaryMs":true,"videoDimensions":{"all":true},"accurateMaxFps":true,"videoEditEligibility":{"all":true},"editWillDowngrade":true,"videoTranscriptFeatures":{"all":true}},"allRestrictions":{"all":true},"channelId":true,"lengthSeconds":true,"monetizedStatus":true,"origin":true,"status":true,"permissions":{"all":true},"thumbnailDetails":{"all":true},"contentOwnershipModelSettings":{"all":true},"inlineEditProcessingStatus":true,"privacy":true,"audienceRestriction":{"all":true},"highlightMarkers":{"all":true},"contentType":true,"features":{"all":true},"downloadUrl":true,"premiere":{"all":true},"titleDetails":{"all":true},"description":true,"descriptionDetails":{"all":true},"releaseInfo":{"all":true},"podcastRssMetadata":{"all":true},"draftStatus":true,"statusDetails":{"all":true},"monetization":{"all":true},"videoPrechecks":{"all":true},"mfkSettings":{"all":true},"selfCertification":{"all":true},"visibility":{"all":true},"shorts":{"all":true},"responseStatus":{"all":true},"brandDealVideoLink":{"all":true},"activeBrandDealVideoLinks":{"all":true},"audioLanguage":{"all":true},"videoAdvertiserSpecificAgeGates":{"all":true},"claimDetails":{"all":true},"commentsDisabledInternally":true,"music":{"all":true},"ownedClaimDetails":{"all":true},"timePublishedSeconds":true,"uncaptionedReason":true,"remix":{"all":true},"creatorInitiatedVideoChannelLinks":{"all":true},"googleAdsVideoLinks":{"all":true},"alteredContentSettings":{"all":true},"collaboration":{"all":true},"videoResolutions":{"all":true},"publicLivestream":{"all":true},"publicPremiere":{"all":true},"thumbnailEditorState":{"all":true},"videoCreatorExperiment":{"all":true},"tvfilmMetadata":{"all":true},"shareUrl":true,"scheduledPublishingDetails":{"all":true},"privateShare":{"all":true},"sponsorsOnly":{"all":true},"superfansOnly":{"all":true},"unlistedExpired":true,"videoTrailers":{"all":true},"isPaygated":true,"regionalInfos":{"all":true},"suggestions":{"all":true},"tvType":{"all":true},"genres":{"all":true},"episode":{"all":true},"copyrightSummary":{"all":true},"productSelection":{"all":true},"productAutotaggingSettings":{"all":true},"videoLinkageShortsAttribution":{"all":true},"allowEmbed":true,"allowRatings":true,"ageRestriction":true,"category":true,"commentFilter":true,"commentSettings":{"all":true},"crowdsourcingEnabled":true,"dateRecorded":{"all":true},"defaultCommentSortOrder":true,"descriptionFormattedString":{"all":true},"gameTitle":{"all":true},"license":true,"liveChat":{"all":true},"location":{"all":true},"metadataLanguage":{"all":true},"paidProductPlacement":true,"paidPoliticalContent":{"all":true},"publishing":{"all":true},"tags":{"all":true},"titleFormattedString":{"all":true},"viewCountIsHidden":true,"autoChapterSettings":{"all":true},"autoPlacesMentionedSettings":{"all":true},"videoArtworkEditorState":{"all":true},"learningConceptSettings":{"all":true},"originalFilename":true,"timeCreatedSeconds":true,"files":{"all":true},"watchUrl":true,"publicShorts":{"all":true},"publicMetrics":{"all":true}}</pre>
+        </details>
+        <details>
+            <summary>▸ mask #6 全文（1,640 字符 / 60 字段）</summary>
+            <pre>{"channelId":true,"videoId":true,"lengthSeconds":true,"livestream":{"all":true},"publicLivestream":{"all":true},"origin":true,"premiere":{"all":true},"publicPremiere":{"all":true},"status":true,"thumbnailDetails":{"all":true},"title":true,"draftStatus":true,"downloadUrl":true,"watchUrl":true,"shareUrl":true,"permissions":{"all":true},"features":{"all":true},"collaboration":{"all":true},"timeCreatedSeconds":true,"timePublishedSeconds":true,"privacy":true,"contentOwnershipModelSettings":{"all":true},"contentType":true,"publicShorts":{"all":true},"podcastRssMetadata":{"all":true},"videoLinkageShortsAttribution":{"all":true},"alteredContentSettings":{"all":true},"superfansOnly":{"all":true},"tvfilmMetadata":{"all":true},"videoCreatorExperiment":{"all":true},"responseStatus":{"all":true},"statusDetails":{"all":true},"description":true,"inlineEditProcessingStatus":true,"titleFormattedString":{"all":true},"descriptionDetails":{"all":true},"descriptionFormattedString":{"all":true},"titleDetails":{"all":true},"videoDurationMs":true,"publicMetrics":{"all":true},"audienceRestriction":{"all":true},"releaseInfo":{"all":true},"allRestrictions":{"all":true},"videoResolutions":{"all":true},"monetization":{"all":true},"videoPrechecks":{"all":true},"mfkSettings":{"all":true},"selfCertification":{"all":true},"videoStreamUrl":true,"visibility":{"all":true},"shorts":{"all":true},"thumbnailEditorState":{"all":true},"scheduledPublishingDetails":{"all":true},"privateShare":{"all":true},"sponsorsOnly":{"all":true},"unlistedExpired":true,"videoTrailers":{"all":true},"remix":{"isSource":true},"isPaygated":true,"regionalInfos":{"all":true}}</pre>
+        </details>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">12.3 全部辅助端点的完整请求体（去 <code>context</code>）</h3>
+        <p class="muted" style="margin-top:0;">正文只给了语义说明，这里补齐字段。所有端点均为 <code>POST</code>，路径前缀 <code>https://studio.youtube.com/youtubei/v1/</code>，查询串 <code>?alt=json</code>。<code>context</code> 结构与第五章主链路完全一致，不再重复。</p>
+        <pre><span class="c">// creator/get_creator_endscreens  (t+4.22s)</span>
+{ <span class="k">"encryptedVideoIds"</span>: [<span class="s">"jq6KD5DxhZA"</span>] }
+
+<span class="c">// creator/list_creator_info_cards  (t+4.22s)</span>
+{ <span class="k">"videoId"</span>: <span class="s">"jq6KD5DxhZA"</span> }
+
+<span class="c">// crowdsourcing/get_video_translations  (t+4.22s)</span>
+{
+  <span class="k">"videoIds"</span>: [<span class="s">"jq6KD5DxhZA"</span>],
+  <span class="k">"filters"</span>: [],
+  <span class="k">"fetchAloudData"</span>: <span class="s">false</span>,                <span class="c"># Aloud = 自动配音产品</span>
+  <span class="k">"fetchAutoDubbingData"</span>: <span class="s">false</span>,
+  <span class="k">"fetchAutoDubbingAsrData"</span>: <span class="s">false</span>,
+  <span class="k">"fetchBulkActionsStatus"</span>: <span class="s">false</span>,
+  <span class="k">"fetchDataFromInternalService"</span>: <span class="s">false</span>
+}
+
+<span class="c">// feature_eligibility/check_feature_rate_limit  (t+5.33s，共 3 次)</span>
+{ <span class="k">"feature"</span>: <span class="s">"CHANNEL_FEATURES_FEATURE_CUSTOM_THUMBNAILS_AB_QUOTA"</span> }
+<span class="c">// 响应: { responseContext, allowed, remainingTokens }</span>
+
+<span class="c">// get_creator_social_suggestions  (t+5.32s)</span>
+{ <span class="k">"input"</span>: <span class="s">""</span>, <span class="k">"externalChannelId"</span>: <span class="s">"UCkbDU_zD8CNUmrHrlQNqEbw"</span>, <span class="k">"isZeroPrefixPrefetch"</span>: <span class="s">true</span> }
+
+<span class="c">// creator/check_creator_bulk_action  (t+4.23s)   响应: { responseContext, status }</span>
+{}
+<span class="c">// creator/check_creator_bulk_delete  (t+4.23s)   响应: { responseContext, status, successCount, failedCount }</span>
+{}
+
+<span class="c">// creator/list_creator_playlists  (t+4.24s，共 5 次)</span>
+{
+  <span class="k">"channelId"</span>: <span class="s">"UCkbDU_zD8CNUmrHrlQNqEbw"</span>,
+  <span class="k">"memberVideoIds"</span>: [<span class="s">"jq6KD5DxhZA"</span>],        <span class="c"># ★ 查「该视频属于哪些播放列表」</span>
+  <span class="k">"pageSize"</span>: <span class="s">500</span>,
+  <span class="k">"mask"</span>: { <span class="k">"playlistId"</span>: <span class="s">true</span>, <span class="k">"title"</span>: <span class="s">true</span>,
+             <span class="k">"podcastMetadata"</span>: {<span class="k">"all"</span>: <span class="s">true</span>}, <span class="k">"courseMetadata"</span>: {<span class="k">"all"</span>: <span class="s">true</span>} },
+  <span class="k">"delegationContext"</span>: { <span class="k">"externalChannelId"</span>: <span class="s">"UCkbDU_zD8CNUmrHrlQNqEbw"</span>,
+                         <span class="k">"roleType"</span>: {<span class="k">"channelRoleType"</span>: <span class="s">"CREATOR_CHANNEL_ROLE_TYPE_OWNER"</span>} }
+}
+
+<span class="c">// creator/get_creator_channels  (t+4.21s，共 2 次)</span>
+{
+  <span class="k">"channelIds"</span>: [<span class="s">"UCkbDU_zD8CNUmrHrlQNqEbw"</span>],
+  <span class="k">"mask"</span>: {
+    <span class="k">"features"</span>: {<span class="k">"all"</span>: <span class="s">true</span>},
+    <span class="k">"settings"</span>: {
+      <span class="k">"shoppingSettings"</span>: { <span class="k">"autoTaggingWelcomeScreenDismissed"</span>: <span class="s">true</span>,
+                            <span class="k">"autoTaggingEnabled"</span>: {<span class="k">"value"</span>: <span class="s">true</span>} },
+      <span class="k">"coreSettings"</span>: {<span class="k">"all"</span>: <span class="s">true</span>}, <span class="k">"uploadDefaults"</span>: {<span class="k">"all"</span>: <span class="s">true</span>}, <span class="k">"studio"</span>: {<span class="k">"all"</span>: <span class="s">true</span>}
+    },
+    <span class="k">"monetizationStatusData"</span>: {<span class="k">"all"</span>: <span class="s">true</span>}, <span class="k">"brandDealLinks"</span>: {<span class="k">"all"</span>: <span class="s">true</span>},
+    <span class="k">"channelId"</span>: <span class="s">true</span>, <span class="k">"sponsorships"</span>: {<span class="k">"all"</span>: <span class="s">true</span>}, <span class="k">"selfCertification"</span>: {<span class="k">"all"</span>: <span class="s">true</span>},
+    <span class="k">"title"</span>: <span class="s">true</span>, <span class="k">"contentOwnerAssociation"</span>: {<span class="k">"all"</span>: <span class="s">true</span>},
+    <span class="k">"permissions"</span>: {<span class="k">"overallPermissions"</span>: <span class="s">true</span>}, <span class="k">"commentsSettings"</span>: {<span class="k">"all"</span>: <span class="s">true</span>}
+  }
+}
+
+<span class="c">// creator/get_creator_videos  (13 次，mask 见 12.1 / 12.2)</span>
+{ <span class="k">"failOnError"</span>: <span class="s">true</span>, <span class="k">"videoIds"</span>: [<span class="s">"jq6KD5DxhZA"</span>], <span class="k">"criticalRead"</span>: <span class="s">true</span>, <span class="k">"mask"</span>: {…} }
+<span class="c">// criticalRead:true = 强一致读，用于轮询新视频状态；false = 允许读缓存</span></pre>
+        <p class="muted"><code>list_creator_videos</code> 的三种 filter 全文见正文 3.4 节与第四章，此处不重复。<span class="ev ev-real">抓包实证</span></p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">12.4 完整请求头清单（26 个）</h3>
+        <p class="muted" style="margin-top:0;">经比对，<code>edit_video_as_new</code> 与 <code>metadata_update</code> 的<b>请求头键集合完全相同</b>（无一方独有），只有 <code>Authorization</code>（时间戳与哈希不同）和 <code>X-YouTube-Ad-Signals</code>（尾部随机数不同）两项值有差异。故以下清单对<b>全部 <code>studio.youtube.com/youtubei/v1/*</code> 请求通用</b>。<span class="ev ev-real">抓包实证</span></p>
+        <div class="scroll-x">
+        <table>
+            <tr><th>分类</th><th>请求头</th><th>值 / 说明</th></tr>
+            <tr><td rowspan="2"><b>鉴权</b></td><td><code>Authorization</code></td><td>三段并列，见 12.5</td></tr>
+            <tr><td><code>X-Goog-AuthUser</code></td><td><code>0</code></td></tr>
+            <tr><td rowspan="7"><b>innertube 客户端</b></td><td><code>X-YouTube-Client-Name</code></td><td><code>62</code>（WEB_CREATOR）</td></tr>
+            <tr><td><code>X-YouTube-Client-Version</code></td><td><code>1.20260810.05.00</code></td></tr>
+            <tr><td><code>X-YouTube-Page-Label</code></td><td><code>youtube.studio.web_20260810_05_RC00</code></td></tr>
+            <tr><td><code>X-YouTube-Page-CL</code></td><td><code>962176265</code></td></tr>
+            <tr><td><code>X-YouTube-Utc-Offset</code></td><td><code>480</code>（分钟）</td></tr>
+            <tr><td><code>X-YouTube-Time-Zone</code></td><td><code>Asia/Shanghai</code></td></tr>
+            <tr><td><code>X-YouTube-Delegation-Context</code></td><td><code>EhhVQ2tiRFVfekQ4Q05VbXJIcmxRTnFFYncqAggI</code>（频道 ID 的 protobuf 编码）</td></tr>
+            <tr><td rowspan="4"><b>会话 / 来源</b></td><td><code>X-Goog-Visitor-Id</code></td><td>520 字符，见 12.5</td></tr>
+            <tr><td><code>X-YouTube-Ad-Signals</code></td><td><code>dt=1786672940690&amp;flash=0&amp;frm&amp;u_tz=480&amp;u_his=8&amp;u_h=720&amp;u_w=1280&amp;u_ah=720&amp;u_aw=1280&amp;u_cd=24&amp;bc=31&amp;bih=720&amp;biw=1280&amp;brdim=424,235,424,235,1280,0,1296,854,1280,720&amp;vis=1&amp;wgl=true&amp;ca_type=image</code>（屏幕/窗口几何指纹）</td></tr>
+            <tr><td><code>X-Origin</code></td><td><code>https://studio.youtube.com</code></td></tr>
+            <tr><td><code>Referer</code></td><td><code>https://studio.youtube.com/video/86tWkG1GoEQ/clips</code></td></tr>
+            <tr><td><b>内容</b></td><td><code>Content-Type</code></td><td><code>application/json</code></td></tr>
+            <tr><td rowspan="12"><b>浏览器指纹<br>（UA-CH，Playwright 自动带）</b></td><td><code>User-Agent</code></td><td><code>Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36</code></td></tr>
+            <tr><td><code>sec-ch-ua</code></td><td><code>"Not=A?Brand";v="99", "Google Chrome";v="151", "Chromium";v="151"</code></td></tr>
+            <tr><td><code>sec-ch-ua-full-version-list</code></td><td><code>"Not=A?Brand";v="99.0.0.0", "Google Chrome";v="151.0.7922.76", "Chromium";v="151.0.7922.76"</code></td></tr>
+            <tr><td><code>sec-ch-ua-full-version</code></td><td><code>"151.0.7922.76"</code></td></tr>
+            <tr><td><code>sec-ch-ua-platform</code></td><td><code>"Windows"</code></td></tr>
+            <tr><td><code>sec-ch-ua-platform-version</code></td><td><code>"10.0.0"</code></td></tr>
+            <tr><td><code>sec-ch-ua-arch</code></td><td><code>"x86"</code></td></tr>
+            <tr><td><code>sec-ch-ua-bitness</code></td><td><code>"64"</code></td></tr>
+            <tr><td><code>sec-ch-ua-model</code></td><td><code>""</code></td></tr>
+            <tr><td><code>sec-ch-ua-mobile</code></td><td><code>?0</code></td></tr>
+            <tr><td><code>sec-ch-ua-wow64</code></td><td><code>?0</code></td></tr>
+            <tr><td><code>sec-ch-ua-form-factors</code></td><td><code>"Desktop"</code></td></tr>
+        </table>
+        </div>
+        <p class="muted"><b>Cookie 头不在此列表中</b>——CDP 的 <code>Network.requestWillBeSent</code> 不含 Cookie（由浏览器在更下层附加）。要拿 Cookie 必须走 <code>Network.getAllCookies</code> 或持久化 profile，本次未采集。<span class="ev ev-none">未验证</span></p>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">12.5 鉴权与动态凭据速查 —— 哪些能复用、哪些必须现取</h3>
+        <div class="scroll-x">
+        <table>
+            <tr><th>凭据</th><th>位置</th><th>长度</th><th>可复用性</th><th>说明</th></tr>
+            <tr><td><code>SAPISIDHASH</code></td><td><code>Authorization</code> 头</td><td>时间戳 + 40 位 hex</td><td><span class="ev ev-none">❌ 每请求现算</span></td><td>见下方分解</td></tr>
+            <tr><td><code>attestationResponseData.challenge</code></td><td><code>metadata_update</code> 体</td><td>~140 字符</td><td><span class="ev ev-infer">⏱ 6 小时内可复用</span></td><td>两次请求<b>逐字相同</b>；参数 <code>t=21600</code> 即有效期 6 小时</td></tr>
+            <tr><td><code>attestationResponseData.webResponse</code></td><td>同上</td><td>3,965 / 4,015 字符</td><td><span class="ev ev-none">❌ 每次现算</span></td><td>两次<b>不同</b>；BotGuard VM 对同一 challenge 的一次性响应</td></tr>
+            <tr><td><code>context.request.eats</code></td><td>请求体</td><td>124 字符</td><td><span class="ev ev-none">❌</span></td><td>见下方全文（已失效，仅供识别格式）</td></tr>
+            <tr><td><code>context.request.sessionInfo.token</code></td><td>请求体</td><td>164 字符</td><td><span class="ev ev-none">❌</span></td><td>同上</td></tr>
+            <tr><td><code>X-Goog-Visitor-Id</code></td><td>请求头</td><td>520 字符</td><td><span class="ev ev-infer">⏱ 会话级</span></td><td>同一浏览器 profile 内稳定</td></tr>
+            <tr><td><code>clientScreenNonce</code></td><td>请求体 context</td><td>16 字符</td><td><span class="ev ev-real">✅ 本次全程不变</span></td><td><code>y9K1l_0zvc-fJUOG</code>；同一「屏幕」内所有请求共用</td></tr>
+            <tr><td><code>X-YouTube-Delegation-Context</code></td><td>请求头 + 体</td><td>40 字符</td><td><span class="ev ev-real">✅ 稳定</span></td><td><code>EhhVQ2tiRFVfekQ4Q05VbXJIcmxRTnFFYncqAggI</code>，只与频道 ID 有关</td></tr>
+        </table>
+        </div>
+
+        <h3>SAPISIDHASH 分解</h3>
+        <pre><span class="c"># 本次抓到的原文（三段并列，空格分隔）</span>
+Authorization: SAPISIDHASH   1786673138_84efec056301dd3206571358c4bc31bd8878c272_u
+               SAPISID1PHASH 1786673138_84efec056301dd3206571358c4bc31bd8878c272_u
+               SAPISID3PHASH 1786673138_84efec056301dd3206571358c4bc31bd8878c272_u
+               └─ 前缀 ─┘   └ unix秒 ┘ └────── 40 位 SHA1 hex ──────┘ └ 后缀 ┘
+
+<span class="c"># 实证事实：</span>
+#   ① 三段的 hash 值<span class="s">完全相同</span> → 三种 Cookie 分区（默认/1P/3P）的 SAPISID 值相同
+#   ② 时间戳 1786673138 == 请求发出的 unix 秒（逐秒吻合，不是缓存值）
+#   ③ 同一会话内不同请求时间戳不同：edit=1786673138 / metadata_update=1786673258
+#   ④ 后缀 <span class="s">_u</span> 恒定
+
+<span class="c"># 构造式（姊妹篇记载，本次未独立验证 SHA1 输入）：</span>
+SHA1( "&lt;unix秒&gt; &lt;SAPISID Cookie 值&gt; &lt;Origin&gt;" )      <span class="c"># 三段以单个空格连接</span>
+Origin = https://studio.youtube.com</pre>
+        <p class="muted">①②③④ <span class="ev ev-real">抓包实证</span>；构造式 <span class="ev ev-infer">合理推断</span>（需 SAPISID Cookie 才能验证，本次未采集 Cookie）。</p>
+
+        <h3>一次性令牌全文（<b>均已失效</b>，仅供识别格式与长度）</h3>
+        <pre><span class="c"># context.request.eats  (124 字符)</span>
+AeCS5zAEDAz-ORNzhJDRwkJsjp-PaaAsLTcqKRAej_SfT0OB9uZ-eFYrqd7LNN1wDv-oPT5ipa-gqpXkJn3N5F4ktcrsQaqD4ZSexHMv95hXyEGr5YwclUHht8qE
+
+<span class="c"># context.request.sessionInfo.token  (164 字符)</span>
+AQc-WVnJkjQJVaB0rGh2vTJBoje_TngiCFnvEUM9Ui1OQFCwTqnltDhiC65qPVS9LGSYxGd7bZ2_shROctBj8kQPTyWE5iRuRRShLao3IdAeevlu8rOXziFe6t01bjkXe-MsHmWRWXrO3fjVpTpyPDXnfkyBdkOlc8A=
+
+<span class="c"># attestationResponseData.challenge  (两次请求逐字相同，6 小时有效)</span>
+a=6&amp;a2=10&amp;b=yXoIddo_jzrzkc4x_moqqbYe8CQ&amp;c=1786672941&amp;d=62&amp;t=21600&amp;c1a=1&amp;c6a=1&amp;c6b=1&amp;hh=Bye7vajXdRtaXsFXXPagBmIHJGKdrgCH6zhcLm3OtY4
+<span class="c">#   c=1786672941 签发时刻 · t=21600 有效期(秒) · d=62 客户端号 · hh=完整性哈希</span>
+
+<span class="c"># attestationResponseData.webResponse  (3,965 字符，此处仅前 80)</span>
+$uyQ5JEBRAAYX9H5JN_TeR670qEU3ZYqnAEABEArZ1AsMNlYDEIyrEiojdjlAoipy4tYAxnp_23GWxNe…</pre>
+        <div class="callout c-bad" style="margin-bottom:0;">
+            <b>结论：这份文档<u>不足以重放请求</u>，也不打算做到。</b> 四类凭据（SAPISIDHASH / BotGuard webResponse / eats / sessionInfo.token）都必须由一个<b>已登录的真实浏览器上下文</b>现场产生。正确的自动化路径是<b>驱动真实浏览器</b>（本项目的 Playwright 回放 + 持久化 profile），让浏览器自己生成凭据，工具只在 <code>route</code> 层<b>改写业务字段</b>——这正是第十章四个配方的设计前提。<span class="ev ev-real">抓包实证</span>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0;">12.6 自足性声明 —— 拿到这份文档能做什么</h3>
+        <div class="scroll-x">
+        <table>
+            <tr><th>能力</th><th>仅有本文档</th><th>本文档 + 仓库</th></tr>
+            <tr><td>理解链路四阶段与时序</td><td>✅ 完整</td><td>✅</td></tr>
+            <tr><td>构造 <code>edit_video_as_new</code> 请求体</td><td>✅ 字段全（第五章）</td><td>✅</td></tr>
+            <tr><td>构造 <code>metadata_update</code> 请求体</td><td>✅ 含 104 字段掩码全文（12.1）</td><td>✅</td></tr>
+            <tr><td>构造任一辅助端点请求</td><td>✅ 全部 9 个（12.3）</td><td>✅</td></tr>
+            <tr><td>正确判定「处理完成」</td><td>✅ 六信号对比（第七章）</td><td>✅</td></tr>
+            <tr><td>写拦截器规则做自动化</td><td>✅ 四个配方（第十章）</td><td>✅</td></tr>
+            <tr><td>查任一响应体的完整内容</td><td>❌ 只有主链路展开</td><td>✅ 186 个 body 文件俱在</td></tr>
+            <tr><td>查 349 KB 大响应里的具体视频元数据</td><td>❌</td><td>✅</td></tr>
+            <tr><td>核对本文档任一数字</td><td>⚠️ 只能自洽性检查</td><td>✅ 三个脚本可逐条复现</td></tr>
+            <tr><td>直接重放请求（脱离浏览器）</td><td>❌ 凭据动态</td><td>❌ 同样不行（见 12.5）</td></tr>
+            <tr><td>回答第十一章的 9 项未验证</td><td>❌</td><td>❌ 需要<b>新的抓包</b></td></tr>
+        </table>
+        </div>
+        <p class="muted">简言之：<b>把这份 HTML 单独交给另一个 agent，它能完整理解链路并写出自动化规则；要核对数字或深挖非主链路的响应内容，才需要连同 <code>timelines/</code> + <code>dumps/</code> 一起给。</b></p>
     </div>
 </section>
 
