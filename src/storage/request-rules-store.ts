@@ -18,6 +18,8 @@ import type {
     TimelineRecordConfig,
     JsHookConfig,
     JsHookRule,
+    JsonAppendValue,
+    FormJsonAppendAction,
 } from '../core/macro-types';
 
 /** 支路级分闸的默认值:全部启用(缺省 = 开)。 */
@@ -85,6 +87,18 @@ function templateConfig(): RequestRulesConfig {
                 // append:往顶层数组字段追加(字段不存在则新建,已存在的值去重)
                 append: { videoIds: ['要追加的-id'] },
                 remove: [],
+                // jsonPathAppend:set/append 只到**顶层**;要往 body **内部**的嵌套数组追加元素用它。
+                // 键**即点路径**(a.b.c;数组下标写数字段如 a.0.b);value=追加一个元素(数组不摊开)、
+                // values=逐元素追加、dedupe 缺省 true 去重。路径不通/目标不是数组 → 跳过不改,不报错。
+                jsonPathAppend: { 'data.items': { value: { id: '要追加的元素' } } },
+            },
+            {
+                // formJsonAppend:form body 里某字段的值是**URL 编码的 JSON**时(如 Google RPC 的 __ar),
+                // 钻进该字段值按 path 找到内部数组追加元素——该字段其余内容与 body 其它字段一律不动。
+                // 键=form 字段名;path=字段值解析成 JSON 后的点路径。字段缺失/值非 JSON/路径不指向数组 → 跳过。
+                urlPattern: '*/api/form-example*',
+                bodyType: 'form',
+                formJsonAppend: { __ar: { path: '9.1', value: { '1': '要追加的元素' } } },
             },
         ],
         // resends:「重发型」支路(受 enabled 总开关管)。命中 urlPattern 的 POST 后,延时 delayMs
@@ -200,7 +214,64 @@ function templateConfig(): RequestRulesConfig {
     };
 }
 
-/** 共用的「动作字段」校验:bodyType/set/append/remove(改写规则与重发规则复用,DRY) */
+/** 是否为「纯对象」(非 null、非数组) */
+function isPlainObject(x: unknown): x is Record<string, unknown> {
+    return !!x && typeof x === 'object' && !Array.isArray(x);
+}
+
+/**
+ * 归一化一条「嵌套 JSON 数组追加」动作;非法返回 null(过滤掉)。
+ * 动作须是纯对象且至少给了 value / values 之一(否则无事可做);withPath=true 时额外收 path。
+ */
+function normalizeAppendAction(raw: unknown, withPath: boolean): FormJsonAppendAction | null {
+    if (!isPlainObject(raw)) {
+        return null;
+    }
+    const hasValue = raw.value !== undefined;
+    const hasValues = Array.isArray(raw.values);
+    if (!hasValue && !hasValues) {
+        return null; // 没有要追加的元素
+    }
+    const act: FormJsonAppendAction = {};
+    if (withPath && typeof raw.path === 'string') {
+        act.path = raw.path;
+    }
+    if (hasValue) {
+        act.value = raw.value;
+    }
+    if (hasValues) {
+        act.values = raw.values as unknown[];
+    }
+    if (typeof raw.dedupe === 'boolean') {
+        act.dedupe = raw.dedupe;
+    }
+    return act;
+}
+
+/**
+ * 归一化 formJsonAppend / jsonPathAppend 这一整组:键 → 单个动作或动作数组。
+ * 逐项过滤非法动作;某键归一化后为空则丢弃该键;整组为空则返回 undefined(不写该字段)。
+ */
+function normalizeAppendGroup(
+    raw: unknown,
+    withPath: boolean
+): Record<string, FormJsonAppendAction[]> | undefined {
+    if (!isPlainObject(raw)) {
+        return undefined;
+    }
+    const out: Record<string, FormJsonAppendAction[]> = {};
+    for (const [key, spec] of Object.entries(raw)) {
+        const list = (Array.isArray(spec) ? spec : [spec])
+            .map((x) => normalizeAppendAction(x, withPath))
+            .filter((x): x is FormJsonAppendAction => x !== null);
+        if (list.length > 0) {
+            out[key] = list;
+        }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** 共用的「动作字段」校验:bodyType/set/append/remove/formJsonAppend/jsonPathAppend(改写规则与重发规则复用,DRY) */
 function applyActionFields(
     r: Record<string, unknown>,
     target: {
@@ -208,6 +279,8 @@ function applyActionFields(
         set?: Record<string, unknown>;
         append?: Record<string, unknown>;
         remove?: string[];
+        formJsonAppend?: Record<string, FormJsonAppendAction | FormJsonAppendAction[]>;
+        jsonPathAppend?: Record<string, JsonAppendValue | JsonAppendValue[]>;
     }
 ): void {
     if (r.bodyType === 'json' || r.bodyType === 'form') {
@@ -221,6 +294,16 @@ function applyActionFields(
     }
     if (Array.isArray(r.remove)) {
         target.remove = r.remove.filter((x): x is string => typeof x === 'string');
+    }
+    // formJsonAppend 的键=form 字段名,动作里带 path(字段值内部的路径)
+    const formJson = normalizeAppendGroup(r.formJsonAppend, true);
+    if (formJson) {
+        target.formJsonAppend = formJson;
+    }
+    // jsonPathAppend 的键**即**路径,动作里不需要 path(给了也忽略)
+    const jsonPath = normalizeAppendGroup(r.jsonPathAppend, false);
+    if (jsonPath) {
+        target.jsonPathAppend = jsonPath;
     }
 }
 

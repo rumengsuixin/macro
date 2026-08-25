@@ -13,6 +13,7 @@ import type {
     CaptureRule,
     RequestSectionToggles,
     BlockRule,
+    JsonAppendValue,
 } from './macro-types';
 import { tryEvalTriggerWhen, checkExprSyntax, evalBoolExpr, type ExprContext } from './expr-eval';
 
@@ -169,8 +170,11 @@ export function decideBodyType(
 }
 
 /**
- * 纯函数:按规则改写 body,返回新 body 字符串;无 set/append/remove 动作返回 null。
+ * 纯函数:按规则改写 body,返回新 body 字符串;无任何改写动作返回 null。
  * 不做任何 IO,便于离线自检;解析失败(如非法 JSON)会抛错,由调用方兜底放行。
+ *
+ * 执行顺序固定:set(整体覆盖)→ 嵌套追加(formJsonAppend / jsonPathAppend)→ append(顶层追加)→ remove(删除)。
+ * 嵌套追加排在 set 之后,便于「先 set 出一个基底结构,再往它内部的数组里加元素」。
  */
 export function rewritePostBody(
     original: string,
@@ -180,20 +184,38 @@ export function rewritePostBody(
     const setEntries = rule.set ? Object.entries(rule.set) : [];
     const appendEntries = rule.append ? Object.entries(rule.append) : [];
     const removeKeys = rule.remove ?? [];
-    if (setEntries.length === 0 && appendEntries.length === 0 && removeKeys.length === 0) {
+    const formJsonEntries = rule.formJsonAppend ? Object.entries(rule.formJsonAppend) : [];
+    const jsonPathEntries = rule.jsonPathAppend ? Object.entries(rule.jsonPathAppend) : [];
+    const hasFlatAction =
+        setEntries.length > 0 || appendEntries.length > 0 || removeKeys.length > 0;
+    if (!hasFlatAction && formJsonEntries.length === 0 && jsonPathEntries.length === 0) {
         return null; // 规则没定义任何改写动作
     }
-    // 执行顺序:set(整体覆盖)→ append(追加到数组)→ remove(删除)
+    // 嵌套追加真正改动的次数。若「只声明了嵌套追加、且全部被跳过」则返回 null 不改写——
+    // 否则一次 URLSearchParams / JSON 往返会归一化原 body 的编码形态(%20→+、剥空白),
+    // 等于「什么都没改却改了 body」。
+    let nestedApplied = 0;
     if (bodyType === 'json') {
         const obj = original ? (JSON.parse(original) as Record<string, unknown>) : {};
         for (const [k, v] of setEntries) {
             obj[k] = v;
+        }
+        // jsonPathAppend:键即点路径,直接在 body 内部下钻找数组追加
+        for (const [path, spec] of jsonPathEntries) {
+            for (const act of toAppendActions(spec)) {
+                if (appendAtJsonPath(obj, path, act)) {
+                    nestedApplied += 1;
+                }
+            }
         }
         for (const [k, v] of appendEntries) {
             appendJsonField(obj, k, v);
         }
         for (const k of removeKeys) {
             delete obj[k];
+        }
+        if (!hasFlatAction && nestedApplied === 0) {
+            return null;
         }
         return JSON.stringify(obj);
     }
@@ -202,13 +224,94 @@ export function rewritePostBody(
     for (const [k, v] of setEntries) {
         params.set(k, String(v));
     }
+    // formJsonAppend:键=字段名,该字段的值是(URL 编码的)JSON 文本。
+    // URLSearchParams 已自动解/编码,这里只处理 JSON 文本本身,不做任何手工 encodeURIComponent。
+    for (const [field, spec] of formJsonEntries) {
+        const raw = params.get(field);
+        if (raw === null) {
+            continue; // 字段缺失 → 跳过,字段与 body 原样
+        }
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(raw);
+        } catch {
+            continue; // 值不是合法 JSON → 跳过,字段原样
+        }
+        let touched = false;
+        for (const act of toAppendActions(spec)) {
+            if (appendAtJsonPath(parsed, act.path, act)) {
+                touched = true;
+            }
+        }
+        if (touched) {
+            params.set(field, JSON.stringify(parsed));
+            nestedApplied += 1;
+        }
+    }
     for (const [k, v] of appendEntries) {
         appendFormField(params, k, v);
     }
     for (const k of removeKeys) {
         params.delete(k);
     }
+    if (!hasFlatAction && nestedApplied === 0) {
+        return null;
+    }
     return params.toString();
+}
+
+/** 把「单个动作 | 动作数组」归一成数组(配置两种写法都收) */
+function toAppendActions<T>(spec: T | T[]): T[] {
+    return Array.isArray(spec) ? spec : [spec];
+}
+
+/**
+ * 取出要追加的元素序列:先 value(**单个**元素,数组不摊开)后 values(逐元素)。
+ * 两者都没给 → 空数组(该动作无事可做)。value 显式给 null 视为「追加一个 null 元素」。
+ */
+function appendItemsOf(a: JsonAppendValue): unknown[] {
+    const items: unknown[] = [];
+    if (a && a.value !== undefined) {
+        items.push(a.value);
+    }
+    if (a && Array.isArray(a.values)) {
+        items.push(...a.values);
+    }
+    return items;
+}
+
+/**
+ * 往 root 内按点路径定位到的**数组**就地追加元素,返回是否真的改动了。
+ * 复用 getJsonByPath 下钻——它返回的是 root **内部的引用**,拿到数组直接 push 即改到原对象,
+ * 无需一个 setJsonByPath 对偶函数。
+ * path 空 → 目标即 root 本身。任何一步不成立(无元素可加 / 路径不通 / 目标非数组 / 全被去重挡下)
+ * → 返回 false 且 root 原样不动,**不抛异常**。
+ */
+function appendAtJsonPath(root: unknown, path: string | undefined, a: JsonAppendValue): boolean {
+    const items = appendItemsOf(a);
+    if (items.length === 0) {
+        return false;
+    }
+    const p = (path ?? '').trim();
+    const target = p ? getJsonByPath(root, p) : root;
+    if (!Array.isArray(target)) {
+        return false; // 路径不指向数组 → 跳过,绝不新建/覆盖(防改坏请求)
+    }
+    const dedupe = a.dedupe !== false; // 缺省去重
+    const seen = dedupe ? new Set(target.map((x) => JSON.stringify(x))) : null;
+    let changed = false;
+    for (const item of items) {
+        if (seen) {
+            const sig = JSON.stringify(item);
+            if (seen.has(sig)) {
+                continue;
+            }
+            seen.add(sig);
+        }
+        target.push(item);
+        changed = true;
+    }
+    return changed;
 }
 
 /**
@@ -741,7 +844,8 @@ function renderDeep(value: unknown, vars: Record<string, string>): unknown {
 }
 
 /**
- * 用提取到的变量渲染一条重发规则的动作字段(set/append 的字符串叶子、setHeaders 的值、setUrl 模板),返回渲染后的副本。
+ * 用提取到的变量渲染一条重发规则的动作字段(set/append/formJsonAppend/jsonPathAppend 的字符串叶子、
+ * setHeaders 的值、setUrl 模板),返回渲染后的副本。
  * vars 为空 → 直接返回原规则(不拷贝、不动;静态 setUrl 无占位符时原样透传即正确)。
  * 其余字段(replaceWithFile/repeat/delayMs/bodyType…)原样保留。
  * 渲染后照旧交给现有 rewritePostBody / buildResendHeaders,两者无需改动。
@@ -756,6 +860,16 @@ export function renderResendActions(rr: ResendRule, vars: Record<string, string>
     }
     if (rr.append) {
         out.append = renderDeep(rr.append, vars) as Record<string, unknown>;
+    }
+    if (rr.formJsonAppend) {
+        out.formJsonAppend = renderDeep(rr.formJsonAppend, vars) as NonNullable<
+            ResendRule['formJsonAppend']
+        >;
+    }
+    if (rr.jsonPathAppend) {
+        out.jsonPathAppend = renderDeep(rr.jsonPathAppend, vars) as NonNullable<
+            ResendRule['jsonPathAppend']
+        >;
     }
     if (rr.setHeaders) {
         const sh: Record<string, string> = {};

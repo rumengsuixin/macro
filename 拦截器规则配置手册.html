@@ -420,7 +420,7 @@
         <div class="overview-grid">
             <a class="ov-item" href="#concepts"><div class="k">enabled</div><div class="d">总开关,管所有改写/拦截支路(不含 record)</div></a>
             <a class="ov-item" href="#concepts"><div class="k">sections</div><div class="d">支路级分闸:逐支路启停(缺省启用)</div></a>
-            <a class="ov-item" href="#rules"><div class="k">rules[]</div><div class="d">改写请求 body 顶层字段</div></a>
+            <a class="ov-item" href="#rules"><div class="k">rules[]</div><div class="d">改写请求 body 字段(含嵌套追加)</div></a>
             <a class="ov-item" href="#resends"><div class="k">resends[]</div><div class="d">命中后延时改参重发一个新请求</div></a>
             <a class="ov-item" href="#captures"><div class="k">captures[]</div><div class="d">被动抓响应变量入池,供重发注入</div></a>
             <a class="ov-item" href="#responseRules"><div class="k">responseRules[]</div><div class="d">按条件改写响应头</div></a>
@@ -479,14 +479,16 @@
             <p class="section-hint"><code class="inline">rules</code> / <code class="inline">resends</code> 的 <code class="inline">bodyType</code> 缺省时,按此顺序判定:</p>
             <p style="margin:8px 0"><b>规则显式 <code class="inline">bodyType</code></b> &nbsp;&gt;&nbsp; 请求 <b>Content-Type</b> 头 &nbsp;&gt;&nbsp; body 首字符是 <code class="inline">{</code> 判 <b>json</b> &nbsp;&gt;&nbsp; 兜底 <b>form</b></p>
 
-            <h3 style="color:var(--deep);font-size:16px;margin:24px 0 4px">③ set / append / remove 语义（rules 与 resends 共用）</h3>
-            <div class="note info"><span class="nt">只作用于 body <b>顶层</b>字段</span>不支持嵌套点路径(如 <code class="inline">a.b.c</code>)。同一条规则内执行顺序固定:<b>set → append → remove</b>。</div>
+            <h3 style="color:var(--deep);font-size:16px;margin:24px 0 4px">③ set / append / remove / 嵌套追加 语义（rules 与 resends 共用）</h3>
+            <div class="note info"><span class="nt"><code class="inline">set</code>/<code class="inline">append</code>/<code class="inline">remove</code> 只作用于 body <b>顶层</b>字段</span>要钻进<b>嵌套</b>结构往内部数组追加元素,用 <code class="inline">formJsonAppend</code>(form 字段值是 URL 编码的 JSON)/ <code class="inline">jsonPathAppend</code>(json body 内部路径)。同一条规则内执行顺序固定:<b>set → 嵌套追加 → append → remove</b>(嵌套追加排在 set 之后,便于先 set 出基底再往其内部加)。</div>
             <table>
                 <thead><tr><th>动作</th><th>json body</th><th>form body</th></tr></thead>
                 <tbody>
                     <tr><td class="field"><code>set</code></td><td>整体覆盖字段值,<b>保留原始 JSON 类型</b>(数组 / 对象 / 数字照写照留)</td><td>转为字符串写入</td></tr>
                     <tr><td class="field"><code>append</code></td><td>往数组字段追加元素并<b>去重</b>;字段不存在则新建数组、原为单值则包成数组。值写要追加的元素数组</td><td>追加为重复参数(<code class="inline">tags=a&amp;tags=b</code>)、同值去重</td></tr>
                     <tr><td class="field"><code>remove</code></td><td colspan="2">删除列出的顶层字段名(字符串数组)</td></tr>
+                    <tr><td class="field"><code>jsonPathAppend</code></td><td>按<b>点路径</b>下钻到 body <b>内部</b>的数组并追加元素(<b>键即路径</b>)</td><td style="color:var(--muted)">不适用(form 用下一行)</td></tr>
+                    <tr><td class="field"><code>formJsonAppend</code></td><td style="color:var(--muted)">不适用(json 用上一行)</td><td>某字段的值是 <b>URL 编码的 JSON</b> 时(如 Google RPC 的 <code class="inline">__ar</code>),解析后按 <code class="inline">path</code> 下钻到内部数组追加元素,<b>字段其余内容与 body 其它字段一律不动</b></td></tr>
                 </tbody>
             </table>
             <div class="note warn"><span class="nt">数组值写法</span>数组值<b>直接写真 JSON 数组</b> <code class="inline">["x"]</code>,<b>不要</b>写成字符串 <code class="inline">"['x']"</code>(带引号 / 单引号非合法 JSON)。这是最常见的配置错误。</div>
@@ -512,6 +514,7 @@
                 <thead><tr><th>我想……</th><th>用</th><th>关键字段</th></tr></thead>
                 <tbody>
                     <tr><td>改某接口 POST 请求参数(改分页 / 加字段 / 删字段)</td><td><code>rules</code></td><td>set / append / remove</td></tr>
+                    <tr><td>往请求体<b>深处</b>的一个数组里塞一个元素(其余一字不动)</td><td><code>rules</code></td><td>formJsonAppend(form 字段内 JSON) / jsonPathAppend(json body)</td></tr>
                     <tr><td>某请求命中后隔几秒再自动发一个(改参 / 换 token)</td><td><code>resends</code></td><td>delayMs / set / setHeaders</td></tr>
                     <tr><td>等某个响应满足条件(如上传完成)后才重发</td><td><code>resends</code> + responseTrigger</td><td>triggerUrl / bodyContains</td></tr>
                     <tr><td>重发要注入的变量在<b>另一条(更早的)响应</b>里,而非触发那条</td><td><code>captures</code> + <code>resends</code></td><td>captures.extract → 变量池 → <code>{{占位符}}</code></td></tr>
@@ -532,7 +535,7 @@
 
         <!-- ============ 1. rules ============ -->
         <h2 id="rules"><span class="num">1</span><span class="key">rules[]</span>&nbsp;请求体改写</h2>
-        <p class="section-hint">命中 <code class="inline">urlPattern</code> 的 <b>POST</b> 请求,就地改写其 body 顶层字段。</p>
+        <p class="section-hint">命中 <code class="inline">urlPattern</code> 的 <b>POST</b> 请求,就地改写其 body <b>顶层</b>字段(set / append / remove),或按<b>点路径</b>钻进<b>嵌套</b> JSON 往内部数组追加元素(formJsonAppend / jsonPathAppend)。</p>
         <div class="tag-row"><span class="badge replay">仅回放端</span><span class="badge toggle">受 enabled 管</span></div>
         <div class="card">
             <table>
@@ -543,12 +546,29 @@
                     <tr><td class="field"><code>set</code></td><td class="type">object</td><td><span class="badge opt">可选</span></td><td>设置 / 覆盖顶层字段</td><td>仅顶层;数组值写真数组</td></tr>
                     <tr><td class="field"><code>append</code></td><td class="type">object</td><td><span class="badge opt">可选</span></td><td>往顶层数组字段追加去重</td><td>仅顶层</td></tr>
                     <tr><td class="field"><code>remove</code></td><td class="type">string[]</td><td><span class="badge opt">可选</span></td><td>删除顶层字段</td><td>仅顶层</td></tr>
+                    <tr><td class="field"><code>formJsonAppend</code></td><td class="type">object</td><td><span class="badge opt">可选</span></td><td><b>form 专用</b>。<b>键=form 字段名</b>;该字段值是 URL 编码的 JSON 时,解析后按 <code class="inline">path</code> 下钻到内部数组追加元素</td><td>值 = 一个动作或动作数组(见下「动作对象」);json body 忽略此字段</td></tr>
+                    <tr><td class="field"><code>jsonPathAppend</code></td><td class="type">object</td><td><span class="badge opt">可选</span></td><td><b>json 专用</b>。<b>键即点路径</b>(如 <code class="inline">data.items</code>),往 body 内部该路径的数组追加元素</td><td>动作里无需写 <code class="inline">path</code>(给了也忽略);form body 忽略此字段</td></tr>
                 </tbody>
             </table>
+            <h3 style="color:var(--deep);font-size:15px;margin:20px 0 4px">formJsonAppend / jsonPathAppend 的「动作对象」</h3>
+            <table>
+                <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>作用</th><th>限制 / 备注</th></tr></thead>
+                <tbody>
+                    <tr><td class="field"><code>path</code></td><td class="type">string</td><td><span class="badge opt">可选</span></td><td>点路径,定位字段值内部的目标数组(如 <code class="inline">9.1</code>);数组下标直接写数字段(<code class="inline">a.0.b</code>)</td><td><b>仅 formJsonAppend 用</b>;省略 / 空 = 该字段解析出的根本身须是数组</td></tr>
+                    <tr><td class="field"><code>value</code></td><td class="type">any</td><td><span class="badge opt">可选</span></td><td>追加<b>一个</b>元素:对象 / 数组 / 基本类型都原样作单个元素 push</td><td><b>数组不摊开</b>——<code class="inline">[1,2]</code> 是「一个数组元素」,不是两个元素。要摊开用 values</td></tr>
+                    <tr><td class="field"><code>values</code></td><td class="type">any[]</td><td><span class="badge opt">可选</span></td><td>追加<b>多个</b>元素,逐元素 push</td><td>与 value 并存时先 value 后 values</td></tr>
+                    <tr><td class="field"><code>dedupe</code></td><td class="type">boolean</td><td><span class="badge opt">可选</span></td><td>按 JSON 序列化签名去重(同 append 语义,含本批次内自去重)</td><td>缺省 <b>true</b>;要允许重复元素设 false</td></tr>
+                </tbody>
+            </table>
+            <div class="note warn"><span class="nt">value 与 values 的区别只在「元素本身是数组」时才显现</span>Google 这类 protobuf-JSON 的数组元素常常本身就是数组,所以 <code class="inline">value</code> 恒不摊开——想追加 <code class="inline">[412419683672,"x"]</code> 这<b>一个</b>元素,写 <code class="inline">value</code>;想追加 <code class="inline">"a"</code>、<code class="inline">"b"</code> <b>两个</b>元素,写 <code class="inline">values</code>。至少给一个,都不给则该动作无事可做被丢弃。</div>
             <div class="note limit"><span class="nt">限制</span>
                 <ul>
                     <li>仅回放端;仅对 <b>POST</b> 请求生效。</li>
-                    <li>只改 body <b>顶层</b>字段,不支持嵌套点路径。</li>
+                    <li><code class="inline">set</code> / <code class="inline">append</code> / <code class="inline">remove</code> 只改 body <b>顶层</b>字段;要动嵌套结构用 <code class="inline">formJsonAppend</code> / <code class="inline">jsonPathAppend</code>。</li>
+                    <li><b>嵌套追加只「往已存在的数组里加」,绝不新建 / 覆盖</b>:字段缺失、字段值不是合法 JSON、路径不通、路径不指向数组 —— <b>一律跳过该动作、body 原样放行,不报错</b>(宁可不改也不改坏请求)。</li>
+                    <li>若一条规则<b>只</b>声明了嵌套追加、且全部被跳过(或元素全被去重挡下),则整体<b>不改写</b> body——避免仅因一次 URLSearchParams / JSON 往返就归一化了原 body 的编码形态(<code class="inline">%20</code>→<code class="inline">+</code>、剥空白)。</li>
+                    <li>form 侧的 URL 解码 / 编码由 <code class="inline">URLSearchParams</code> 自动处理,配置里<b>写解码后的 JSON 路径即可</b>,不要手工做百分号编码。</li>
+                    <li>formJsonAppend 写回该字段用的是 <code class="inline">URLSearchParams.set</code>——若 body 里存在<b>同名重复参数</b>,写回后会收敛成一个。</li>
                     <li>未覆盖 <code class="inline">multipart/form-data</code>;非法 JSON 原样放行不改。</li>
                     <li>要「就地替换整个 body 成一个文件」用 <a href="#bodyReplaces">bodyReplaces</a>,不是这里。</li>
                 </ul>
@@ -559,6 +579,24 @@
   <span class="k">"bodyType"</span>: <span class="s">"json"</span>,
   <span class="k">"set"</span>: { <span class="k">"pageSize"</span>: <span class="n">100</span>, <span class="k">"videoIds"</span>: [<span class="s">"B5IvLw_ihbU"</span>] },
   <span class="k">"remove"</span>: [<span class="s">"debugFlag"</span>]
+}</pre>
+<pre><span class="c">// form body:__ar 的值是一整段 URL 编码的 JSON,往它内部 9.1 这个数组追加一个元素。</span>
+<span class="c">// __ar 其余内容(以及 f.req / at 等其它字段)一字不动。</span>
+{
+  <span class="k">"urlPattern"</span>: <span class="s">"*/EnqueueYouTubeUpload*"</span>,
+  <span class="k">"bodyType"</span>: <span class="s">"form"</span>,
+  <span class="k">"formJsonAppend"</span>: {
+    <span class="k">"__ar"</span>: { <span class="k">"path"</span>: <span class="s">"9.1"</span>, <span class="k">"value"</span>: { <span class="k">"1"</span>: <span class="s">"412419683672"</span> } }
+  }
+}</pre>
+<pre><span class="c">// json body:直接按点路径往内部数组追加(键即路径)。同一键可挂动作数组,往多个路径各加一次。</span>
+{
+  <span class="k">"urlPattern"</span>: <span class="s">"*/api/submit*"</span>,
+  <span class="k">"bodyType"</span>: <span class="s">"json"</span>,
+  <span class="k">"jsonPathAppend"</span>: {
+    <span class="k">"data.items"</span>: { <span class="k">"value"</span>: { <span class="k">"id"</span>: <span class="s">"新元素"</span> } },
+    <span class="k">"data.tags"</span>: { <span class="k">"values"</span>: [<span class="s">"a"</span>, <span class="s">"b"</span>], <span class="k">"dedupe"</span>: <span class="n">false</span> }
+  }
 }</pre>
         </div>
 
@@ -576,7 +614,7 @@
                     <tr><td class="field"><code>delayMs</code></td><td class="type">number</td><td><span class="badge opt">可选</span></td><td>命中后首次重发延时(毫秒)。间隔 n 秒 = n×1000</td><td>缺省 0=立即;负数被忽略</td></tr>
                     <tr><td class="field"><code>method</code></td><td class="type">"POST" | "GET"</td><td><span class="badge opt">可选</span></td><td>重发使用的方法</td><td>缺省 POST。<b>仅请求触发生效</b>;响应触发用捕获请求的原方法</td></tr>
                     <tr><td class="field"><code>bodyType</code></td><td class="type">"json" | "form"</td><td><span class="badge opt">可选</span></td><td>body 类型</td><td>省略按触发请求嗅探</td></tr>
-                    <tr><td class="field"><code>set</code> / <code>append</code> / <code>remove</code></td><td class="type">object / object / string[]</td><td><span class="badge opt">可选</span></td><td>对重发副本改哪些参数(语义同 rules)</td><td>都不填=原样重发;设了 replaceWithFile 则全被忽略;<b>响应触发下值里可用 <code class="inline">{{变量}}</code></b> 注入 <code class="inline">responseTrigger.extract</code> 提取的响应值</td></tr>
+                    <tr><td class="field"><code>set</code> / <code>append</code> / <code>remove</code> / <code>formJsonAppend</code> / <code>jsonPathAppend</code></td><td class="type">object / object / string[] / object / object</td><td><span class="badge opt">可选</span></td><td>对重发副本改哪些参数(<b>五者语义完全同 <a href="#rules">rules</a></b>,含按点路径的嵌套数组追加)</td><td>都不填=原样重发;设了 replaceWithFile 则全被忽略;<b>响应触发下值里可用 <code class="inline">{{变量}}</code></b> 注入 <code class="inline">responseTrigger.extract</code> 提取的响应值</td></tr>
                     <tr><td class="field"><code>replaceWithFile</code></td><td class="type">string(绝对路径)</td><td><span class="badge opt">可选</span></td><td>整体用该文件完整字节作重发 body(能发 mp4 等任意二进制)</td><td>忽略 set/append/remove/bodyType;content-type 保留触发请求原值;读文件失败则跳过本次重发</td></tr>
                     <tr><td class="field"><code>repeat</code></td><td class="type">number</td><td><span class="badge opt">可选</span></td><td>一次触发重发几次</td><td>缺省 1,<b>clamp 到 [1,100]</b></td></tr>
                     <tr><td class="field"><code>intervalMs</code></td><td class="type">number</td><td><span class="badge opt">可选</span></td><td>repeat&gt;1 时相邻两次的间隔(毫秒)</td><td>缺省 0</td></tr>

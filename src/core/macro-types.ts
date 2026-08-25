@@ -515,8 +515,31 @@ export interface RunMacroOptions {
 }
 
 /**
- * 录制端请求改写规则:命中 urlPattern 的 POST 请求,按 set/remove 改写其 body 顶层字段。
- * 存于 request-rules.json(项目根/打包 userData);仅作用于录制阶段的 Electron webview。
+ * 「嵌套 JSON 数组追加」的元素与去重声明(formJsonAppend / jsonPathAppend 共用)。
+ * set(整字段覆盖)/append(只到顶层)都钻不进嵌套结构,这里补上「按点路径找到内部数组再往里加」。
+ */
+export interface JsonAppendValue {
+    /** 追加**一个**元素:对象/数组/基本类型都原样作单个元素 push(数组**不摊开**,可表达「元素本身是数组」) */
+    value?: unknown;
+    /** 追加**多个**元素:逐元素 push;与 value 并存时先 value 后 values */
+    values?: unknown[];
+    /** 是否按 JSON 序列化签名去重(同 append 语义,含本批次内自去重);缺省 true */
+    dedupe?: boolean;
+}
+
+/**
+ * formJsonAppend 的单个动作:比 JsonAppendValue 多一个 path——
+ * 先把 form 字段值当 JSON 解析,再在**其内部**按点路径定位目标数组。
+ */
+export interface FormJsonAppendAction extends JsonAppendValue {
+    /** 点路径(如 `9.1`;数组下标直接写数字段如 `a.0.b`);省略 / 空 = 该字段解析出的根本身须是数组 */
+    path?: string;
+}
+
+/**
+ * 请求改写规则:命中 urlPattern 的 POST 请求,按 set/append/remove 改写其 body **顶层**字段,
+ * 或用 formJsonAppend / jsonPathAppend 按点路径钻进**嵌套** JSON 往内部数组追加元素。
+ * 存于 request-rules.json(项目根/打包 userData)。
  */
 export interface RequestRule {
     /** URL 匹配模式(CDP glob,`*` 通配),如 `* /api/search*`(勿含空格,示例避开注释闭合) */
@@ -529,6 +552,19 @@ export interface RequestRule {
     append?: Record<string, unknown>;
     /** 删除的 body 顶层字段名 */
     remove?: string[];
+    /**
+     * **form body 专用**:某个字段的值是 URL 编码的 JSON 时(如 Google RPC 的 `__ar`),钻进该字段值
+     * 按 `path` 点路径定位到内部数组并追加元素;该字段其余内容与 body 其它字段一律不动。
+     * **键 = form 字段名**;值 = 一个动作或动作数组(同字段往多个路径各加一次)。
+     * 字段缺失 / 值非 JSON / 路径不通 / 目标非数组 → 跳过该动作,不抛异常。
+     */
+    formJsonAppend?: Record<string, FormJsonAppendAction | FormJsonAppendAction[]>;
+    /**
+     * **json body 专用**:按点路径往 body **内部**的嵌套数组追加元素(补 set/append 只到顶层的洞)。
+     * **键即点路径**(如 `resourceId.list`,故动作里无需再写 path);值 = 一个动作或动作数组。
+     * 路径不通 / 目标非数组 → 跳过该动作,不抛异常。
+     */
+    jsonPathAppend?: Record<string, JsonAppendValue | JsonAppendValue[]>;
 }
 
 /**
@@ -642,10 +678,14 @@ export interface ResendRule {
     method?: 'POST' | 'GET';
     /** body 类型;省略则按触发请求 Content-Type 嗅探(语义同 RequestRule) */
     bodyType?: 'json' | 'form';
-    /** 对重发副本改哪些参数(以下三者复用 rewritePostBody;都不填=原样重发) */
+    /** 对重发副本改哪些参数(以下五者复用 rewritePostBody;都不填=原样重发) */
     set?: Record<string, unknown>;
     append?: Record<string, unknown>;
     remove?: string[];
+    /** 嵌套追加(form 字段值是 URL 编码 JSON);语义同 RequestRule.formJsonAppend,值里的 `{{占位符}}` 会被渲染 */
+    formJsonAppend?: Record<string, FormJsonAppendAction | FormJsonAppendAction[]>;
+    /** 嵌套追加(json body 内部路径);语义同 RequestRule.jsonPathAppend,值里的 `{{占位符}}` 会被渲染 */
+    jsonPathAppend?: Record<string, JsonAppendValue | JsonAppendValue[]>;
     /**
      * 可选,本地文件**绝对路径**。设了它则**整体**用该文件完整字节作重发 body,
      * 忽略 set/append/remove/bodyType(二进制文件无法做字段级改写);
