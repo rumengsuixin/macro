@@ -925,10 +925,17 @@ export class MacroRunner {
                     const setKeys = rule.set ? Object.keys(rule.set) : [];
                     const appendKeys = rule.append ? Object.keys(rule.append) : [];
                     const removeKeys = rule.remove ?? [];
+                    // 嵌套追加也要报出来:否则「只配了 formJsonAppend」时日志三项全「无」,
+                    // 看起来像什么都没改(而落盘抓的又是改写前的体,更难自证)
+                    const nestedKeys = [
+                        ...Object.keys(rule.formJsonAppend ?? {}).map((k) => `${k}(form)`),
+                        ...Object.keys(rule.jsonPathAppend ?? {}).map((k) => `${k}(json)`),
+                    ];
                     logInfo(
                         `回放请求改写器:已改写${bodyType === 'json' ? ' JSON ' : '表单'}请求体 [${request.url()}];` +
                             `set=${setKeys.join(',') || '无'};append=${appendKeys.join(',') || '无'};` +
-                            `remove=${removeKeys.join(',') || '无'}`
+                            `remove=${removeKeys.join(',') || '无'};` +
+                            `嵌套追加=${nestedKeys.join(',') || '无'}`
                     );
                     await route.continue(withHdr({ postData: newBody }));
                 } else {
