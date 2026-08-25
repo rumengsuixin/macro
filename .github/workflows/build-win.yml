@@ -1,0 +1,46 @@
+# 在 Windows runner 上打包 macro 的 Windows 版(NSIS 安装包,自带 Chromium),产物上传为 artifact 供下载。
+# Playwright 只能下载「当前系统」的浏览器,故 Windows 包必须在 Windows 上构建(与 build-mac.yml 同构)。
+# 触发:手动 workflow_dispatch 或推 v* tag。
+name: Build Windows App
+
+on:
+    workflow_dispatch:
+        inputs:
+            keep_headless_shell:
+                description: '保留无头 shell(体积 +~85MB,仅无头自检需要)'
+                type: boolean
+                default: false
+    push:
+        tags:
+            - 'v*'
+
+jobs:
+    build-win:
+        runs-on: windows-latest
+        env:
+            # 为 true 时 pack:browser 不删 chromium_headless_shell-*(见 scripts/copy-playwright-browser.mjs)
+            PACK_KEEP_HEADLESS_SHELL: ${{ (github.event.inputs.keep_headless_shell == 'true') && '1' || '0' }}
+        steps:
+            - name: 检出代码
+              uses: actions/checkout@v4
+
+            - name: 安装 Node
+              uses: actions/setup-node@v4
+              with:
+                  node-version: '20'
+                  cache: 'npm'
+
+            - name: 安装依赖(跳过 postinstall 的浏览器下载,由 pack:browser 统一下载到 build/ms-playwright)
+              run: npm ci
+              env:
+                  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+
+            - name: 打包 Windows 应用(build → 下载 Win Chromium → electron-builder --win nsis)
+              run: npm run dist
+
+            - name: 上传产物(.exe 安装包)
+              uses: actions/upload-artifact@v4
+              with:
+                  name: macro-win-x64
+                  path: release/*.exe
+                  if-no-files-found: error
