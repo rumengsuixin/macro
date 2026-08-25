@@ -939,6 +939,21 @@ export class MacroRunner {
                     );
                     await route.continue(withHdr({ postData: newBody }));
                 } else {
+                    // 规则命中了、却没产生改写。对 set/append/remove 这不可能(有动作必有结果),
+                    // 但嵌套追加会**静默跳过**(bodyType 对不上 / 路径不通 / 目标非数组 / 全被去重)。
+                    // 这种「配了却没生效」若一条日志都不打,加上落盘抓的又是改写前的体,极难自证。
+                    const declaredNested = [
+                        ...Object.keys(rule.formJsonAppend ?? {}),
+                        ...Object.keys(rule.jsonPathAppend ?? {}),
+                    ];
+                    if (declaredNested.length > 0) {
+                        logInfo(
+                            `回放请求改写器:规则命中但嵌套追加未生效(body 原样放行)[${request.url()}];` +
+                                `声明=${declaredNested.join(',')};判定 bodyType=${bodyType};` +
+                                `请核对:formJsonAppend 只对 form 生效、jsonPathAppend 只对 json 生效,` +
+                                `以及路径是否指向一个已存在的数组、要追加的元素是否已存在(去重)`
+                        );
+                    }
                     await route.continue(withHdr());
                 }
             } catch (err) {

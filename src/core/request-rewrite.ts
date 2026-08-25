@@ -281,9 +281,30 @@ function appendItemsOf(a: JsonAppendValue): unknown[] {
 }
 
 /**
+ * 「写侧」路径下钻:与 getJsonByPath 同语义,但**只认自有属性**,不走原型链。
+ *
+ * 写侧必须比读侧严:读到 `__proto__` 只是拿个没用的值,写侧却能把元素 push 进
+ * `Array.prototype`(`Array.isArray(Array.prototype) === true`),污染整个进程里的所有数组
+ * ——一条手滑的配置路径就能造成极难排查的全局损坏。`constructor` 同理。
+ * body 里若真有个名叫 `__proto__` 的**数据**键(JSON.parse 建的是自有属性),照常可下钻,语义不丢。
+ */
+function resolveOwnPath(root: unknown, path: string): unknown {
+    let cur: unknown = root;
+    for (const seg of path.split('.')) {
+        if (cur === null || typeof cur !== 'object') {
+            return undefined;
+        }
+        if (!Object.prototype.hasOwnProperty.call(cur, seg)) {
+            return undefined; // 缺失,或只存在于原型链上 → 一律判「路径不通」
+        }
+        cur = (cur as Record<string, unknown>)[seg];
+    }
+    return cur;
+}
+
+/**
  * 往 root 内按点路径定位到的**数组**就地追加元素,返回是否真的改动了。
- * 复用 getJsonByPath 下钻——它返回的是 root **内部的引用**,拿到数组直接 push 即改到原对象,
- * 无需一个 setJsonByPath 对偶函数。
+ * 下钻拿到的是 root **内部的引用**,直接 push 即改到原对象,无需 setJsonByPath 对偶函数。
  * path 空 → 目标即 root 本身。任何一步不成立(无元素可加 / 路径不通 / 目标非数组 / 全被去重挡下)
  * → 返回 false 且 root 原样不动,**不抛异常**。
  */
@@ -293,7 +314,7 @@ function appendAtJsonPath(root: unknown, path: string | undefined, a: JsonAppend
         return false;
     }
     const p = (path ?? '').trim();
-    const target = p ? getJsonByPath(root, p) : root;
+    const target = p ? resolveOwnPath(root, p) : root;
     if (!Array.isArray(target)) {
         return false; // 路径不指向数组 → 跳过,绝不新建/覆盖(防改坏请求)
     }

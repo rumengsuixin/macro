@@ -412,6 +412,63 @@ console.log('13) 归一化 —— 新字段不被 applyActionFields 静默丢弃
     );
 }
 
+console.log('14) 嵌套追加 —— 写侧路径不走原型链(防全局污染)');
+{
+    // Array.isArray(Array.prototype) === true,若写侧沿用「读侧」的下钻,
+    // path 走到 __proto__ 就会把元素 push 进 Array.prototype,污染进程内所有数组。
+    // 读侧(bodyJson 条件/extract)走原型链只是拿个没用的值,无害;写侧必须更严。
+    const protoLenBefore = Array.prototype.length;
+    const body = new URLSearchParams({ __ar: JSON.stringify({ list: [1, 2] }) }).toString();
+    const out = rewritePostBody(body, 'form', {
+        urlPattern: '*',
+        formJsonAppend: { __ar: { path: 'list.__proto__', value: '污染' } },
+    });
+    assert(out === null, 'path 走 __proto__ → 判路径不通,返回 null 不改写');
+    assert(
+        Array.prototype.length === protoLenBefore && Array.prototype[0] === undefined,
+        'Array.prototype 未被污染'
+    );
+}
+{
+    const out = rewritePostBody('{"list":[1]}', 'json', {
+        urlPattern: '*',
+        jsonPathAppend: { 'list.constructor.prototype': { value: 'x' } },
+    });
+    assert(out === null, 'path 走 constructor.prototype → 同样判不通');
+    assert(Array.prototype.length === 0, 'Array.prototype 仍干净');
+}
+{
+    // 但 body 里若真有个名叫 __proto__ 的**数据**键(JSON.parse 建的是自有属性),不该误伤
+    const raw = JSON.parse('{"__proto__":{"list":[1]}}');
+    assert(
+        Object.prototype.hasOwnProperty.call(raw, '__proto__'),
+        'JSON.parse 的 __proto__ 是自有数据属性(前提成立)'
+    );
+    const body = new URLSearchParams({ f: JSON.stringify(raw) }).toString();
+    const out = rewritePostBody(body, 'form', {
+        urlPattern: '*',
+        formJsonAppend: { f: { path: '__proto__.list', value: 2 } },
+    });
+    assert(out !== null, '同名数据键 __proto__ 仍可正常下钻(不误伤合法 body)');
+    if (out) {
+        const got = JSON.parse(new URLSearchParams(out).get('f'));
+        assert(
+            JSON.stringify(got['__proto__'].list) === '[1,2]',
+            '追加落在该数据键内部,而非原型上'
+        );
+    }
+}
+{
+    // 继承来的普通属性也不该被当成路径(只认自有)
+    const base = { arr: [1] };
+    const child = Object.create(base);
+    child.own = 1;
+    assert(child.arr !== undefined && !Object.prototype.hasOwnProperty.call(child, 'arr'),
+        '构造出「继承属性」场景(前提成立)');
+    // 走 rewritePostBody 需经 JSON 往返,故直接断言语义:JSON 序列化不带继承属性
+    assert(JSON.stringify(child) === '{"own":1}', 'JSON 化本就丢弃继承属性 → 写侧不会遇到该场景');
+}
+
 if (failed > 0) {
     console.error(`\n自检失败:${failed} 项未通过。`);
     process.exit(1);

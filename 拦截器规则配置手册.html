@@ -567,6 +567,7 @@
                     <li><code class="inline">set</code> / <code class="inline">append</code> / <code class="inline">remove</code> 只改 body <b>顶层</b>字段;要动嵌套结构用 <code class="inline">formJsonAppend</code> / <code class="inline">jsonPathAppend</code>。</li>
                     <li><b>嵌套追加只「往已存在的数组里加」,绝不新建 / 覆盖</b>:字段缺失、字段值不是合法 JSON、路径不通、路径不指向数组 —— <b>一律跳过该动作、body 原样放行,不报错</b>(宁可不改也不改坏请求)。</li>
                     <li>若一条规则<b>只</b>声明了嵌套追加、且全部被跳过(或元素全被去重挡下),则整体<b>不改写</b> body——避免仅因一次 URLSearchParams / JSON 往返就归一化了原 body 的编码形态(<code class="inline">%20</code>→<code class="inline">+</code>、剥空白)。</li>
+                    <li><b>写侧路径只认自有属性</b>,不走原型链:<code class="inline">__proto__</code> / <code class="inline">constructor</code> 这类段一律判「路径不通」并跳过(读侧的 <code class="inline">bodyJson</code> 条件不受此限)。body 里若真有个名叫 <code class="inline">__proto__</code> 的<b>数据</b>键则照常可下钻。</li>
                     <li>form 侧的 URL 解码 / 编码由 <code class="inline">URLSearchParams</code> 自动处理,配置里<b>写解码后的 JSON 路径即可</b>,不要手工做百分号编码。</li>
                     <li>formJsonAppend 写回该字段用的是 <code class="inline">URLSearchParams.set</code>——若 body 里存在<b>同名重复参数</b>,写回后会收敛成一个。</li>
                     <li>未覆盖 <code class="inline">multipart/form-data</code>;非法 JSON 原样放行不改。</li>
