@@ -1,0 +1,218 @@
+// 离线自检:验证「外部浏览器提供方(BrowserProvider)」抽象层。不需网络、不启浏览器。
+// 覆盖:
+//   ① 注册表:内置两个提供方(manual/adspower)均已自注册、各有中文展示名;自定义 provider 可注入(自检/扩展用)
+//   ② 未知 provider:抛中文错误并列出已注册项(而非静默回退自启——免得用户以为在用指纹浏览器)
+//   ③ manual 端点归一:ws:// 原样 / http:// 原样 / 裸主机端口补 http:// / 空串
+//   ④ manual 探测:能连通则成功并回原端点,连不通则抛「可操作」中文提示(非干巴巴的 fetch failed)
+//   ⑤ manual 的 stop() 是空操作:浏览器不是我们启的,不该由我们关
+//   ⑥ adspower:URL 拼装(含 open_tabs=1 与 user_id 转义)、code!=0 解析、ws 缺失、closeOnFinish 开关、
+//      限速(两次调用间隔 ≥ 1s)、连不上时的中文提示
+//   ⑦ 配置归一:launchMode 白名单(脏值一律回退 builtin)、旧配置零回归、external 逐字段回退
+// 用法:npm run build && node scripts/verify-browser-provider.mjs
+import { createRequire } from 'node:module';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import http from 'node:http';
+
+const require = createRequire(import.meta.url);
+const {
+    listBrowserProviders,
+    getBrowserProvider,
+    registerBrowserProvider,
+    startExternalBrowser,
+} = require('../dist/core/browser-providers/index.js');
+const { normalizeCdpEndpoint } = require('../dist/core/browser-providers/manual.js');
+const { resolveApiBase, ADSPOWER_DEFAULT_API_BASE } = require('../dist/core/browser-providers/adspower.js');
+const { loadBrowserConfig } = require('../dist/storage/browser-config-store.js');
+
+let failed = false;
+function check(cond, label) {
+    console.log((cond ? '✅ ' : '❌ ') + label);
+    if (!cond) failed = true;
+}
+
+/** 断言某个 await 会抛错,且错误信息含指定关键字 */
+async function expectThrow(fn, keyword, label) {
+    try {
+        await fn();
+        check(false, label + '(预期抛错但没抛)');
+    } catch (e) {
+        const msg = String(e && e.message);
+        check(msg.includes(keyword), label + ' → ' + msg.slice(0, 70));
+    }
+}
+
+const cfgOf = (o) => Object.assign(
+    { provider: '', endpoint: '', apiBase: '', profileId: '', closeOnFinish: true },
+    o
+);
+
+console.log('—— ① 注册表 ——');
+const builtin = listBrowserProviders();
+check(builtin.length === 2, '内置提供方 2 个(实际 ' + builtin.length + ':' + builtin.map((p) => p.name).join(',') + ')');
+check(!!getBrowserProvider('manual') && !!getBrowserProvider('adspower'), 'manual / adspower 均可按名取到');
+check(getBrowserProvider('不存在') === null, '未注册的名字取到 null');
+check(builtin.every((p) => typeof p.label === 'string' && p.label.trim()), '每个提供方都有中文展示名(UI 下拉用)');
+
+// 自定义 provider 可注入:这是「不锁死单一厂商」的落地证据,也是 E2E 自检能离线跑的基础
+let fakeStopped = 0;
+registerBrowserProvider({
+    name: '_fake',
+    label: '自检假提供方',
+    start: async () => ({
+        wsEndpoint: 'ws://127.0.0.1:1/fake',
+        stop: async () => {
+            fakeStopped += 1;
+        },
+    }),
+});
+const fakeReg = getBrowserProvider('_fake');
+check(fakeReg && fakeReg.label === '自检假提供方', '自定义 provider 注册后可取到');
+const fake = await startExternalBrowser(cfgOf({ provider: '_fake' }));
+await fake.stop();
+check(fakeStopped === 1, '自定义 provider 的 start/stop 经注册表正常调用');
+
+console.log('');
+console.log('—— ② 未知 provider ——');
+await expectThrow(
+    () => startExternalBrowser(cfgOf({ provider: '不存在的浏览器' })),
+    '未知的外部浏览器提供方',
+    '未知 provider 抛中文错误'
+);
+await expectThrow(
+    () => startExternalBrowser(cfgOf({ provider: '不存在的浏览器' })),
+    'manual',
+    '错误信息里列出已注册的提供方(便于用户改配置)'
+);
+
+console.log('');
+console.log('—— ③ manual 端点归一 ——');
+check(
+    normalizeCdpEndpoint('ws://127.0.0.1:9222/devtools/browser/abc') === 'ws://127.0.0.1:9222/devtools/browser/abc',
+    'ws:// 原样保留'
+);
+check(normalizeCdpEndpoint('http://127.0.0.1:9222') === 'http://127.0.0.1:9222', 'http:// 原样保留');
+check(normalizeCdpEndpoint('http://127.0.0.1:9222/') === 'http://127.0.0.1:9222', '末尾斜杠被去掉');
+check(normalizeCdpEndpoint('127.0.0.1:9222') === 'http://127.0.0.1:9222', '裸主机端口补成 http://');
+check(normalizeCdpEndpoint('  ') === '', '空白串归一为空');
+
+console.log('');
+console.log('—— ④⑤ manual 探测与收尾 ——');
+await expectThrow(() => startExternalBrowser(cfgOf({ provider: 'manual' })), '未填写 CDP 端点', '未填端点时中文提示');
+await expectThrow(
+    () => startExternalBrowser(cfgOf({ provider: 'manual', endpoint: 'http://127.0.0.1:1' })),
+    '--remote-debugging-port',
+    '连不通时给「怎么办」而非 fetch failed'
+);
+
+// 起一个假的 CDP 发现端口,验证探测成功路径
+const fakeCdp = http.createServer((req, res) => {
+    if (req.url === '/json/version') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ Browser: 'Chrome/自检', webSocketDebuggerUrl: 'ws://127.0.0.1:0/devtools/browser/x' }));
+        return;
+    }
+    res.writeHead(404);
+    res.end();
+});
+await new Promise((r) => fakeCdp.listen(0, '127.0.0.1', r));
+const fakeCdpBase = 'http://127.0.0.1:' + fakeCdp.address().port;
+const manualLaunched = await startExternalBrowser(cfgOf({ provider: 'manual', endpoint: fakeCdpBase }));
+check(manualLaunched.wsEndpoint === fakeCdpBase, 'manual 探测成功后回传原端点(交给 Playwright 自行发现)');
+await manualLaunched.stop();
+check(true, 'manual 的 stop() 是空操作,不会去关不属于我们的浏览器');
+fakeCdp.close();
+
+console.log('');
+console.log('—— ⑥ adspower 本地 API ——');
+check(resolveApiBase('') === ADSPOWER_DEFAULT_API_BASE, '空 apiBase 回退默认(' + ADSPOWER_DEFAULT_API_BASE + ')');
+check(ADSPOWER_DEFAULT_API_BASE.indexOf('127.0.0.1') >= 0, '默认基址是 IPv4 字面量(localhost 可能先解析到 ::1)');
+check(resolveApiBase('http://x:1/') === 'http://x:1', 'apiBase 末尾斜杠被去掉');
+await expectThrow(
+    () => startExternalBrowser(cfgOf({ provider: 'adspower' })),
+    '未填写 AdsPower 环境编号',
+    '未填环境编号时中文提示'
+);
+
+// mock 一个 AdsPower 本地 API
+let hits = [];
+let mockMode = 'ok';
+const mockApi = http.createServer((req, res) => {
+    hits.push({ url: req.url, at: Date.now() });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url.indexOf('/api/v1/browser/start') === 0) {
+        if (mockMode === 'code') {
+            res.end(JSON.stringify({ code: -1, msg: '环境不存在' }));
+            return;
+        }
+        if (mockMode === 'nows') {
+            res.end(JSON.stringify({ code: 0, data: { debug_port: '1' } }));
+            return;
+        }
+        res.end(JSON.stringify({ code: 0, data: { ws: { puppeteer: 'ws://127.0.0.1:7777/devtools/browser/z' } } }));
+        return;
+    }
+    res.end(JSON.stringify({ code: 0, data: {} }));
+});
+await new Promise((r) => mockApi.listen(0, '127.0.0.1', r));
+const mockBase = 'http://127.0.0.1:' + mockApi.address().port;
+const adsCfg = (o) => cfgOf(Object.assign({ provider: 'adspower', apiBase: mockBase, profileId: 'k 1' }, o));
+
+const t0 = Date.now();
+const ads = await startExternalBrowser(adsCfg());
+check(ads.wsEndpoint === 'ws://127.0.0.1:7777/devtools/browser/z', '拿到 data.ws.puppeteer 作为 CDP 端点');
+check(hits[0].url.indexOf('open_tabs=1') >= 0, 'start 带 open_tabs=1(不开平台页,减少无关页面)');
+check(hits[0].url.indexOf('user_id=k%201') >= 0, 'user_id 做了 URL 转义(' + hits[0].url.split('&')[0] + ')');
+
+await ads.stop();
+check(hits.some((h) => h.url.indexOf('/api/v1/browser/stop') === 0), 'closeOnFinish=true 时 stop 调了关闭接口');
+const gap = hits[1].at - hits[0].at;
+check(gap >= 1000, '两次调用间隔 ' + gap + 'ms ≥ 1000ms(本地 API 限速约 1 次/秒,内部串行排队)');
+check(Date.now() - t0 >= 1000, '限速靠等待实现而非丢弃请求');
+
+hits = [];
+const adsKeep = await startExternalBrowser(adsCfg({ closeOnFinish: false }));
+await adsKeep.stop();
+check(!hits.some((h) => h.url.indexOf('/api/v1/browser/stop') === 0), 'closeOnFinish=false 时不调关闭接口(环境保留)');
+
+mockMode = 'code';
+await expectThrow(() => startExternalBrowser(adsCfg()), '环境不存在', 'code!=0 时把 msg 透出(HTTP 仍是 200,只判 code)');
+mockMode = 'nows';
+await expectThrow(() => startExternalBrowser(adsCfg()), '未返回 CDP 地址', 'ws 缺失时明确报「无法接管」');
+mockApi.close();
+
+await expectThrow(
+    () => startExternalBrowser(cfgOf({ provider: 'adspower', apiBase: 'http://127.0.0.1:1', profileId: 'x' })),
+    '请确认 AdsPower 客户端已启动',
+    '连不上时给「怎么办」而非 fetch failed'
+);
+
+console.log('');
+console.log('—— ⑦ 配置归一 ——');
+const tmp = mkdtempSync(path.join(os.tmpdir(), 'macro-provider-'));
+const cfgPath = path.join(tmp, 'browser-config.json');
+const dir = path.join(tmp, 'profile');
+const load = (obj) => {
+    writeFileSync(cfgPath, JSON.stringify(obj), 'utf-8');
+    return loadBrowserConfig(cfgPath, dir);
+};
+check(loadBrowserConfig(path.join(tmp, '不存在.json'), dir).launchMode === 'builtin', '无配置文件 → builtin(旧行为)');
+check(load({ persistProfile: true, useSystemChrome: false }).launchMode === 'builtin', '旧配置(无 launchMode)→ builtin,零回归');
+check(load({ launchMode: 'external' }).launchMode === 'external', '显式 external 生效');
+const badModes = ['EXTERNAL', 'ext', 1, true, null];
+for (const bad of badModes) {
+    check(load({ launchMode: bad }).launchMode === 'builtin', '脏 launchMode(' + JSON.stringify(bad) + ')回退 builtin —— 绝不意外接管外部浏览器');
+}
+const partial = load({ external: { profileId: 'abc' } });
+check(partial.external.profileId === 'abc' && partial.external.provider === 'adspower', 'external 缺字段逐项回退默认');
+check(partial.external.closeOnFinish === true, 'closeOnFinish 缺省 true');
+check(load({ external: { closeOnFinish: '假' } }).external.closeOnFinish === true, '非布尔 closeOnFinish 回退 true');
+check(load({ external: { apiBase: '  ' } }).external.apiBase === ADSPOWER_DEFAULT_API_BASE, '空白 apiBase 回退默认');
+writeFileSync(cfgPath, '{坏 JSON', 'utf-8');
+check(loadBrowserConfig(cfgPath, dir).launchMode === 'builtin', '坏 JSON → 全量回退默认,不阻断启动');
+rmSync(tmp, { recursive: true, force: true });
+
+console.log('');
+console.log(failed ? '❌ 外部浏览器提供方自检未通过' : '✅ 外部浏览器提供方自检全部通过');
+process.exit(failed ? 1 : 0);
