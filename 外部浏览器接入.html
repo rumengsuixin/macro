@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>外部浏览器接入（AdsPower 等指纹浏览器）</title>
+<style>
+    :root {
+        --bg: #ffffff;
+        --surface: #f7f8fa;
+        --surface-2: #eef0f4;
+        --text: #1a1d21;
+        --text-soft: #3d4450;
+        --muted: #6b7280;
+        --border: #d8dce3;
+        --accent: #2563eb;
+        --ok: #157f3d;
+        --warn: #a15c00;
+        --err: #b42318;
+        --code-bg: #f2f4f7;
+    }
+
+    :root:not([data-theme="light"]) {
+        color-scheme: light;
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+            --bg: #14171c;
+            --surface: #1b1f26;
+            --surface-2: #232830;
+            --text: #e8eaed;
+            --text-soft: #c3c8d1;
+            --muted: #949cab;
+            --border: #333a45;
+            --accent: #6ea8fe;
+            --ok: #4ec97a;
+            --warn: #e0a33a;
+            --err: #f27a70;
+            --code-bg: #21262e;
+            color-scheme: dark;
+        }
+    }
+
+    :root[data-theme="dark"] {
+        --bg: #14171c;
+        --surface: #1b1f26;
+        --surface-2: #232830;
+        --text: #e8eaed;
+        --text-soft: #c3c8d1;
+        --muted: #949cab;
+        --border: #333a45;
+        --accent: #6ea8fe;
+        --ok: #4ec97a;
+        --warn: #e0a33a;
+        --err: #f27a70;
+        --code-bg: #21262e;
+        color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+        margin: 0;
+        padding: 32px 20px 64px;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.75 "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+    }
+
+    main { max-width: 940px; margin: 0 auto; }
+
+    h1 {
+        font-size: 26px;
+        margin: 0 0 6px;
+        letter-spacing: .3px;
+    }
+
+    .sub {
+        color: var(--muted);
+        margin: 0 0 28px;
+        font-size: 14px;
+    }
+
+    h2 {
+        font-size: 19px;
+        margin: 36px 0 12px;
+        padding-bottom: 7px;
+        border-bottom: 2px solid var(--border);
+    }
+
+    h3 {
+        font-size: 16px;
+        margin: 24px 0 8px;
+        color: var(--text-soft);
+    }
+
+    p, li { color: var(--text-soft); }
+
+    code {
+        background: var(--code-bg);
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: 13px;
+        color: var(--text);
+    }
+
+    pre {
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px 14px;
+        overflow-x: auto;
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    pre code { background: none; padding: 0; }
+
+    .table-wrap { overflow-x: auto; margin: 14px 0; }
+
+    table {
+        border-collapse: collapse;
+        width: 100%;
+        min-width: 520px;
+        font-size: 14px;
+    }
+
+    th, td {
+        border: 1px solid var(--border);
+        padding: 8px 11px;
+        text-align: left;
+        vertical-align: top;
+    }
+
+    th {
+        background: var(--surface-2);
+        font-weight: 600;
+        color: var(--text);
+        white-space: nowrap;
+    }
+
+    tbody tr:nth-child(even) { background: var(--surface); }
+
+    .ok { color: var(--ok); font-weight: 600; }
+    .no { color: var(--err); font-weight: 600; }
+    .partial { color: var(--warn); font-weight: 600; }
+
+    .box {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-left: 4px solid var(--accent);
+        border-radius: 0 8px 8px 0;
+        padding: 12px 16px;
+        margin: 16px 0;
+    }
+
+    .box.warn { border-left-color: var(--warn); }
+    .box.danger { border-left-color: var(--err); }
+    .box p:first-child { margin-top: 0; }
+    .box p:last-child { margin-bottom: 0; }
+    .box strong { color: var(--text); }
+
+    ol, ul { padding-left: 24px; }
+    li { margin: 5px 0; }
+
+    .steps { counter-reset: step; list-style: none; padding-left: 0; }
+
+    .steps > li {
+        counter-increment: step;
+        position: relative;
+        padding-left: 38px;
+        margin: 14px 0;
+    }
+
+    .steps > li::before {
+        content: counter(step);
+        position: absolute;
+        left: 0;
+        top: 1px;
+        width: 25px;
+        height: 25px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 13px;
+        font-weight: 700;
+    }
+
+    footer {
+        margin-top: 48px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 13px;
+    }
+</style>
+</head>
+<body>
+<main>
+
+<h1>外部浏览器接入</h1>
+<p class="sub">让宏跑在 AdsPower 这类指纹浏览器上，而不必限制在程序自启的 Playwright 浏览器。</p>
+
+<h2>它解决什么</h2>
+
+<p>回放原本只有一条路：程序自己启动 Playwright 浏览器。这条路在三个维度上先天不足——</p>
+
+<div class="table-wrap">
+<table>
+    <thead>
+        <tr><th>维度</th><th>内置浏览器</th><th>外部指纹浏览器</th></tr>
+    </thead>
+    <tbody>
+        <tr>
+            <td>指纹</td>
+            <td>只覆盖 UA / 语言 / 窗口尺寸三项，Canvas、WebGL、字体、音频、时区、WebRTC 全裸；同一台机器跑 N 个账号，指纹完全一致</td>
+            <td>全维度独立指纹，厂商持续对抗更新</td>
+        </tr>
+        <tr>
+            <td>出口 IP</td>
+            <td>无代理支持</td>
+            <td>每个环境绑独立代理</td>
+        </tr>
+        <tr>
+            <td>多账号</td>
+            <td>只有一个 profile 目录</td>
+            <td>一个环境一个账号，登录态由平台维护</td>
+        </tr>
+    </tbody>
+</table>
+</div>
+
+<p>接入层做成了<strong>提供方（provider）抽象</strong>，AdsPower 只是第一个实现。新增一家指纹浏览器 = 加一个实现文件 + 注册表末尾一行 <code>import</code>，回放引擎与前端都不用改。</p>
+
+<h2>两种接入方式</h2>
+
+<h3>方式一：AdsPower（指纹浏览器）</h3>
+
+<p>经 AdsPower 客户端的「本地 API」启动一个环境，拿到调试端点后接管。</p>
+
+<ol class="steps">
+    <li>启动 AdsPower 客户端<strong>并登录</strong>（本地 API 只在客户端运行时可用）。</li>
+    <li>在 AdsPower 里打开「设置 → Local API」，确认接口已开启，记下显示的地址与端口。</li>
+    <li>在本程序侧栏展开「登录状态复用」面板，勾选<strong>外部浏览器</strong>。</li>
+    <li>接入方式选 <strong>AdsPower</strong>，填入上一步的地址（如 <code>http://127.0.0.1:50325</code>）与要使用的<strong>环境编号</strong>。</li>
+    <li>点<strong>🔌 测试连接</strong>。成功会显示现有页面数；失败会给出具体原因。</li>
+</ol>
+
+<div class="box warn">
+    <p><strong>地址请写 <code>127.0.0.1</code> 而不是 <code>localhost</code>。</strong>部分机器上 <code>localhost</code> 会先解析到 IPv6 的 <code>::1</code>，而服务发布在 IPv4，结果就是「明明开着却连不上」。</p>
+</div>
+
+<h3>方式二：手动填调试端点（通用）</h3>
+
+<p>直接接管任何一个开着调试端口的浏览器，不调用任何平台接口。适用于 AdsPower 之外的浏览器、或想接管自己启动的 Chrome。</p>
+
+<pre><code># 以调试端口启动一个 Chrome（Windows 示例）
+chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pre>
+
+<p>然后在面板里选「手动填 CDP 端点」，端点填 <code>http://127.0.0.1:9222</code>。以下三种写法都认：</p>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>你填的</th><th>处理方式</th></tr></thead>
+    <tbody>
+        <tr><td><code>http://127.0.0.1:9222</code></td><td>原样使用（推荐）</td></tr>
+        <tr><td><code>127.0.0.1:9222</code></td><td>自动补成 <code>http://</code></td></tr>
+        <tr><td><code>ws://127.0.0.1:9222/devtools/browser/&lt;id&gt;</code></td><td>直接当调试连接用</td></tr>
+    </tbody>
+</table>
+</div>
+
+<div class="box">
+    <p>这种方式下，<strong>回放结束不会关闭浏览器</strong>——它不是本程序启动的，就不该由本程序关闭。面板里的「回放结束后关闭该环境」开关对它无效（会自动置灰）。</p>
+</div>
+
+<h2>能力矩阵（重要）</h2>
+
+<p>接管外部浏览器时，<strong>主干能力必须可用</strong>，另有四项为特定业务攒出来的定制能力属于「能用就用」——不为它们做兼容工程。下表是 <code>verify-external-browser-replay.mjs</code> 的实测结论：</p>
+
+<div class="table-wrap">
+<table>
+    <thead>
+        <tr><th>能力</th><th>状态</th><th>说明</th></tr>
+    </thead>
+    <tbody>
+        <tr><td>宏步骤执行</td><td class="ok">主干 · 可用</td><td>点击 / 输入 / 跳转 / 等待等全部正常</td></tr>
+        <tr><td>数据提取 4 模式</td><td class="ok">主干 · 可用</td><td>single / list / list-detail / list-action</td></tr>
+        <tr><td>环境干净起停</td><td class="ok">主干 · 可用</td><td>回放结束（含失败、用户停止）必定归还环境</td></tr>
+        <tr><td>请求拦截改写</td><td class="ok">可用</td><td>改参 / 重发 / 阻断等支路照常生效</td></tr>
+        <tr><td>下载捕获</td><td class="ok">可用</td><td>实测点击下载链接能正常落盘</td></tr>
+        <tr><td>record 时间线</td><td class="ok">可用</td><td>请求记录照常写入 <code>timelines/</code></td></tr>
+        <tr><td>JS Hook 探针</td><td class="ok">可用</td><td>主世界注入与回传均正常</td></tr>
+        <tr><td>record.saveBodies</td><td class="no">不可用</td><td>请求 / 响应体不会落成独立文件，<code>dumps/rec-index-*</code> 不产出</td></tr>
+    </tbody>
+</table>
+</div>
+
+<div class="box">
+    <p><strong>为什么不修 saveBodies。</strong>它是为特定的上传链路逆向攒出来的专项能力，与「让宏跑在指纹浏览器上」这个目标无关。需要用它做逆向时切回内置浏览器即可——两种来源随时可切，互不影响。</p>
+</div>
+
+<h2>切换到外部浏览器后，哪些设置会被忽略</h2>
+
+<p>面板里原有的四个开关是<strong>内置浏览器专属</strong>的，选了外部浏览器后会整体置灰，回放时也一律跳过：</p>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>被忽略的设置</th><th>为什么</th></tr></thead>
+    <tbody>
+        <tr><td>优先用本机 Chrome/Edge 内核</td><td>浏览器不是本程序启动的，用哪个内核由对方决定</td></tr>
+        <tr><td>记住登录状态（持久化目录）</td><td>外部环境自己就是持久化的</td></tr>
+        <tr><td>注入录制登录态（cookies）</td><td><strong>有害</strong>：外部环境自带维护好的登录态，再灌一份录制期的旧 cookie 只会污染它，甚至把已登录的账号顶掉</td></tr>
+        <tr><td>注入录制 localStorage</td><td>同上</td></tr>
+    </tbody>
+</table>
+</div>
+
+<div class="box danger">
+    <p><strong>自建反检测注入也会整段跳过</strong>，这是刻意为之。程序内置的那套（抹 <code>navigator.webdriver</code>、补 <code>window.chrome</code>、把 <code>navigator.plugins</code> 顶成 5 个假值等）是给「自启的干净 Chromium」补窟窿用的粗伪造。指纹浏览器的伪装是专业且持续更新的，覆盖上去等于<strong>把高质量指纹改成低质量指纹</strong>，反而更容易被识别。</p>
+</div>
+
+<h2>配置文件</h2>
+
+<p>面板的改动会存进 <code>config/browser-config.json</code>，也可以直接编辑：</p>
+
+<pre><code>{
+    "launchMode": "external",
+    "external": {
+        "provider": "adspower",
+        "endpoint": "",
+        "apiBase": "http://127.0.0.1:50325",
+        "profileId": "环境编号",
+        "closeOnFinish": true
+    },
+    "persistProfile": false,
+    "userDataDir": "...",
+    "injectRecordingSession": false,
+    "injectRecordingLocalStorage": false,
+    "useSystemChrome": true
+}</code></pre>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>字段</th><th>取值</th><th>说明</th></tr></thead>
+    <tbody>
+        <tr><td><code>launchMode</code></td><td><code>builtin</code> / <code>external</code></td><td>缺省 <code>builtin</code>。<strong>只有精确写 <code>external</code> 才会接管外部浏览器</strong>——写错、写脏、旧配置缺这个键，一律回退内置，绝不会让人误以为在用指纹浏览器</td></tr>
+        <tr><td><code>external.provider</code></td><td><code>adspower</code> / <code>manual</code></td><td>接入方式</td></tr>
+        <tr><td><code>external.endpoint</code></td><td>字符串</td><td>仅 <code>manual</code> 用</td></tr>
+        <tr><td><code>external.apiBase</code></td><td>字符串</td><td>仅 <code>adspower</code> 用，缺省 <code>http://127.0.0.1:50325</code></td></tr>
+        <tr><td><code>external.profileId</code></td><td>字符串</td><td>仅 <code>adspower</code> 用，即其接口的 <code>user_id</code></td></tr>
+        <tr><td><code>external.closeOnFinish</code></td><td>布尔</td><td>缺省 <code>true</code>。关掉则回放结束后环境保持开启；<code>manual</code> 方式恒不关闭</td></tr>
+    </tbody>
+</table>
+</div>
+
+<h2>常见问题</h2>
+
+<h3>提示「连不上 AdsPower 本地 API」</h3>
+<ul>
+    <li>客户端没启动，或启动了但没登录</li>
+    <li>「设置 → Local API」里的端口与填写的不一致</li>
+    <li>地址写了 <code>localhost</code> —— 改成 <code>127.0.0.1</code></li>
+</ul>
+
+<h3>提示「环境不存在」之类的接口报错</h3>
+<p>环境编号填错了。注意本地接口失败时 HTTP 状态仍是 200，真正的成败看响应里的错误码——程序已按此判定并把平台原文透出。</p>
+
+<h3>连续启动多个环境时报错</h3>
+<p>本地接口限速约每秒一次。程序内部已做串行排队与最小间隔（1.1 秒），正常使用不会触发；若仍报错，说明有别的程序也在调同一个接口。</p>
+
+<h3>回放结束后环境还开着</h3>
+<p>检查「回放结束后关闭该环境」是否被关掉了。若是 <code>manual</code> 方式，则本就不会关闭。</p>
+
+<h3>接管后页面不对</h3>
+<p>指纹浏览器启动时可能自带扩展页或平台页。取页时会优先挑真正的网页（<code>http</code>/<code>https</code>），跳过扩展页；宏的第一步通常是跳转，一般不受影响。</p>
+
+<h2>自检</h2>
+
+<pre><code># 提供方抽象层的纯逻辑（注册表 / 端点归一 / 接口拼装 / 限速 / 配置归一），离线
+node scripts/verify-browser-provider.mjs
+
+# 端到端：自起一个开着调试端口的浏览器冒充外部浏览器，跑真回放引擎全链路，
+# 跑完打印能力矩阵。零商业软件依赖，离线可跑
+MACRO_HEADLESS=1 node scripts/verify-external-browser-replay.mjs</code></pre>
+
+<footer>
+    相关源码：<code>src/core/browser-providers/</code>（抽象层与两个实现）·
+    <code>src/core/macro-runner.ts</code>（接管与拆机）·
+    <code>src/storage/browser-config-store.ts</code>（配置归一）。<br />
+    AdsPower 的接口路径与端口以本机客户端「设置 → Local API」显示为准；本文档记录的是通行形态。
+</footer>
+
+</main>
+</body>
+</html>
