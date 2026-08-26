@@ -8,7 +8,8 @@
 //   ⑥ adspower:URL 拼装(含 open_tabs=1 与 user_id 转义)、code!=0 解析、ws 缺失、closeOnFinish 开关、
 //      限速(两次调用间隔 ≥ 1s)、连不上时的中文提示
 //   ⑦ 接口密钥:填了才发 Authorization: Bearer,空/全空白不发头;401/403 按「填没填密钥」给不同的下一步
-//   ⑧ 配置归一:launchMode 白名单(脏值一律回退 builtin)、旧配置零回归、external 逐字段回退
+//   ⑧ 跨机接管:接口在远程机但调试端点指回环 → 提前拦下 + 自动关闭已启动的环境
+//   ⑨ 配置归一:launchMode 白名单(脏值一律回退 builtin)、旧配置零回归、external 逐字段回退
 // 用法:npm run build && node scripts/verify-browser-provider.mjs
 import { createRequire } from 'node:module';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -217,6 +218,39 @@ const adsNoKey = await startExternalBrowser(adsCfg({ apiKey: '   ' }));
 await adsNoKey.stop();
 check(hits[0].auth === undefined, '未填密钥时不发该头(空 Bearer 可能被判非法,而非「没开验证就无所谓」)');
 
+// 跨机接管:接口在远程机、但它返回的调试端点指向回环 = 注定接管不了。
+// 必须**提前拦下并把环境关掉**——否则对方机器上留一个开着的浏览器,且同一环境下次启动会因「已在运行」失败。
+// 用 127.0.0.2 冒充「另一台机器」:它同属回环段(本机可达、不暴露到网络),但字面量不是
+// 127.0.0.1,故 isLoopbackBase 判为非回环——正好触发跨机检测,且不依赖本机真实网卡 IP。
+const crossHits = [];
+const crossApi = http.createServer((req, res) => {
+    crossHits.push(req.url);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url.indexOf('/api/v1/browser/stop') === 0) {
+        res.end('{"code":0,"msg":"success"}');
+        return;
+    }
+    res.end(
+        JSON.stringify({
+            code: 0,
+            msg: 'success',
+            data: { ws: { puppeteer: 'ws://127.0.0.1:52396/devtools/browser/abc' }, debug_port: '52396' },
+        })
+    );
+});
+await new Promise((r) => crossApi.listen(0, '127.0.0.2', r));
+const crossBase = 'http://127.0.0.2:' + crossApi.address().port;
+await expectThrow(
+    () => startExternalBrowser(cfgOf({ provider: 'adspower', apiBase: crossBase, profileId: 'k1' })),
+    '无法接管',
+    '远程接口 + 回环调试端点 → 提前拦下并解释根因'
+);
+check(
+    crossHits.some((u) => u.indexOf('/api/v1/browser/stop') === 0),
+    '拦下时把已启动的环境关掉(不在对方机器上留残留浏览器)'
+);
+crossApi.close();
+
 mockMode = '401';
 await expectThrow(() => startExternalBrowser(adsCfg()), '已开启「安全验证」', '401 且未填密钥 → 指出要去取 API Key');
 await expectThrow(() => startExternalBrowser(adsCfg({ apiKey: 'WRONG-KEY' })), '密钥不正确或已失效', '401 且填了密钥 → 指出密钥本身有问题');
@@ -236,7 +270,7 @@ await expectThrow(
 );
 
 console.log('');
-console.log('—— ⑧ 配置归一 ——');
+console.log('—— ⑨ 配置归一 ——');
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'macro-provider-'));
 const cfgPath = path.join(tmp, 'browser-config.json');
 const dir = path.join(tmp, 'profile');

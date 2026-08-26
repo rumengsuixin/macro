@@ -246,6 +246,24 @@ const adsPowerProvider: BrowserProvider = {
             );
         }
         logInfo(`AdsPower:环境 ${profileId} 已就绪,CDP=${ws}`);
+        // 「接口在远程机 + 调试端点却指向回环」= 接管必然失败:那个 127.0.0.1 指的是**对方机器**,
+        // 我们照字面连过去只会连到本机的同号端口(通常空着)→ ECONNREFUSED。Playwright 抛的是
+        // 原始网络错误,看不出根因,故在这里提前拦下并说清楚。
+        // 注意此时环境**已经起来了**:必须先把它关掉再抛错——否则对方机器上会留一个开着的浏览器,
+        // 且下次启动同一环境会因「已在运行」而失败(调用方的 finally 拿不到句柄,指望不上)。
+        if (!isLoopbackBase(apiBase) && /^wss?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)[:/]/i.test(ws)) {
+            await serialize(() =>
+                call(apiBase, `/api/v1/browser/stop?user_id=${encodeURIComponent(profileId)}`, apiKey)
+            ).catch(() => undefined);
+            throw new Error(
+                `环境 ${profileId} 已在远程机器(${apiBase})上启动,但**无法接管**:` +
+                    `它返回的调试端点是 ${ws},其中的 127.0.0.1 指的是那台机器自己,` +
+                    '本机连过去只会连到本机的同号端口(空的)。' +
+                    '浏览器调试端口只绑对方回环、且每次启动都不同,无法通过配置绕开。' +
+                    '(该环境已自动关闭,未留残留。)' +
+                    '请把本程序装到 AdsPower 所在的那台机器上运行——详见《外部浏览器接入》文档「局域网远程」一节。'
+            );
+        }
         return {
             wsEndpoint: ws,
             stop: async (): Promise<void> => {
