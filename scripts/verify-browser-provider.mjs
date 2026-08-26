@@ -7,7 +7,8 @@
 //   ⑤ manual 的 stop() 是空操作:浏览器不是我们启的,不该由我们关
 //   ⑥ adspower:URL 拼装(含 open_tabs=1 与 user_id 转义)、code!=0 解析、ws 缺失、closeOnFinish 开关、
 //      限速(两次调用间隔 ≥ 1s)、连不上时的中文提示
-//   ⑦ 配置归一:launchMode 白名单(脏值一律回退 builtin)、旧配置零回归、external 逐字段回退
+//   ⑦ 接口密钥:填了才发 Authorization: Bearer,空/全空白不发头
+//   ⑧ 配置归一:launchMode 白名单(脏值一律回退 builtin)、旧配置零回归、external 逐字段回退
 // 用法:npm run build && node scripts/verify-browser-provider.mjs
 import { createRequire } from 'node:module';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -44,7 +45,7 @@ async function expectThrow(fn, keyword, label) {
 }
 
 const cfgOf = (o) => Object.assign(
-    { provider: '', endpoint: '', apiBase: '', profileId: '', closeOnFinish: true },
+    { provider: '', endpoint: '', apiBase: '', profileId: '', apiKey: '', closeOnFinish: true },
     o
 );
 
@@ -139,18 +140,29 @@ await expectThrow(
 let hits = [];
 let mockMode = 'ok';
 const mockApi = http.createServer((req, res) => {
-    hits.push({ url: req.url, at: Date.now() });
+    hits.push({ url: req.url, at: Date.now(), auth: req.headers['authorization'] });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     if (req.url.indexOf('/api/v1/browser/start') === 0) {
         if (mockMode === 'code') {
-            res.end(JSON.stringify({ code: -1, msg: '环境不存在' }));
+            res.end(JSON.stringify({ code: -1, data: {}, msg: '环境不存在' }));
             return;
         }
         if (mockMode === 'nows') {
             res.end(JSON.stringify({ code: 0, data: { debug_port: '1' } }));
             return;
         }
-        res.end(JSON.stringify({ code: 0, data: { ws: { puppeteer: 'ws://127.0.0.1:7777/devtools/browser/z' } } }));
+        // 响应形状照官方文档 Open Browser 页原样(不是照实现反推的)
+        res.end(
+            JSON.stringify({
+                code: 0,
+                data: {
+                    ws: { selenium: '127.0.0.1:7777', puppeteer: 'ws://127.0.0.1:7777/devtools/browser/z' },
+                    debug_port: '7777',
+                    webdriver: 'C:/x/chromedriver.exe',
+                },
+                msg: 'success',
+            })
+        );
         return;
     }
     res.end(JSON.stringify({ code: 0, data: {} }));
@@ -176,6 +188,18 @@ const adsKeep = await startExternalBrowser(adsCfg({ closeOnFinish: false }));
 await adsKeep.stop();
 check(!hits.some((h) => h.url.indexOf('/api/v1/browser/stop') === 0), 'closeOnFinish=false 时不调关闭接口(环境保留)');
 
+// 接口密钥:官方规定开启「安全验证」后所有调用都要求 Authorization: Bearer <key>
+hits = [];
+const adsKeyed = await startExternalBrowser(adsCfg({ apiKey: 'K-123' }));
+await adsKeyed.stop();
+check(hits[0].auth === 'Bearer K-123', '填了密钥时 start 带 Authorization: Bearer(实际 ' + hits[0].auth + ')');
+check(hits[1].auth === 'Bearer K-123', 'stop 同样带密钥(安全验证要求「所有调用」都带)');
+
+hits = [];
+const adsNoKey = await startExternalBrowser(adsCfg({ apiKey: '   ' }));
+await adsNoKey.stop();
+check(hits[0].auth === undefined, '未填密钥时不发该头(空 Bearer 可能被判非法,而非「没开验证就无所谓」)');
+
 mockMode = 'code';
 await expectThrow(() => startExternalBrowser(adsCfg()), '环境不存在', 'code!=0 时把 msg 透出(HTTP 仍是 200,只判 code)');
 mockMode = 'nows';
@@ -189,7 +213,7 @@ await expectThrow(
 );
 
 console.log('');
-console.log('—— ⑦ 配置归一 ——');
+console.log('—— ⑧ 配置归一 ——');
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'macro-provider-'));
 const cfgPath = path.join(tmp, 'browser-config.json');
 const dir = path.join(tmp, 'profile');
@@ -209,6 +233,9 @@ check(partial.external.profileId === 'abc' && partial.external.provider === 'ads
 check(partial.external.closeOnFinish === true, 'closeOnFinish 缺省 true');
 check(load({ external: { closeOnFinish: '假' } }).external.closeOnFinish === true, '非布尔 closeOnFinish 回退 true');
 check(load({ external: { apiBase: '  ' } }).external.apiBase === ADSPOWER_DEFAULT_API_BASE, '空白 apiBase 回退默认');
+check(load({ external: { apiKey: 'K' } }).external.apiKey === 'K', 'apiKey 可存可读');
+check(load({ external: {} }).external.apiKey === '', 'apiKey 缺省为空(未开安全验证的实例无需填)');
+check(load({ external: { apiKey: 123 } }).external.apiKey === '', '非字符串 apiKey 回退空');
 writeFileSync(cfgPath, '{坏 JSON', 'utf-8');
 check(loadBrowserConfig(cfgPath, dir).launchMode === 'builtin', '坏 JSON → 全量回退默认,不阻断启动');
 rmSync(tmp, { recursive: true, force: true });

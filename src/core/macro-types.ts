@@ -1029,6 +1029,11 @@ export interface ExternalBrowserConfig {
     apiBase: string;
     /** adspower 用:环境编号(其 API 的 user_id) */
     profileId: string;
+    /**
+     * adspower 用:接口密钥。**仅当对方开启了「安全验证」时必填**——开了之后所有调用都要求
+     * `Authorization: Bearer <key>`,不带就一律被拒。未开启安全验证时留空即可。
+     */
+    apiKey: string;
     /** 回放结束是否让 provider 关闭该环境(manual 恒为空操作,不受此开关影响) */
     closeOnFinish: boolean;
 }

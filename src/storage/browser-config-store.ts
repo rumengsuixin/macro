@@ -10,6 +10,7 @@ function defaultExternal(): ExternalBrowserConfig {
         endpoint: '',
         apiBase: ADSPOWER_DEFAULT_API_BASE,
         profileId: '',
+        apiKey: '',
         closeOnFinish: true,
     };
 }
@@ -36,6 +37,7 @@ function normalizeExternal(raw: unknown, fallback: ExternalBrowserConfig): Exter
         endpoint: typeof r.endpoint === 'string' ? r.endpoint : fallback.endpoint,
         apiBase: typeof r.apiBase === 'string' && r.apiBase.trim() ? r.apiBase.trim() : fallback.apiBase,
         profileId: typeof r.profileId === 'string' ? r.profileId : fallback.profileId,
+        apiKey: typeof r.apiKey === 'string' ? r.apiKey : fallback.apiKey,
         closeOnFinish:
             typeof r.closeOnFinish === 'boolean' ? r.closeOnFinish : fallback.closeOnFinish,
     };

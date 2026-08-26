@@ -127,6 +127,7 @@ interface ExternalBrowserConfig {
     endpoint: string;
     apiBase: string;
     profileId: string;
+    apiKey: string;
     closeOnFinish: boolean;
 }
 
@@ -3929,6 +3930,7 @@ const bcBuiltinBox = byId<HTMLDivElement>('bc-builtin-box');
 const bcProvider = byId<HTMLSelectElement>('bc-provider');
 const bcApiBase = byId<HTMLInputElement>('bc-apibase');
 const bcProfileId = byId<HTMLInputElement>('bc-profileid');
+const bcApiKey = byId<HTMLInputElement>('bc-apikey');
 const bcEndpoint = byId<HTMLInputElement>('bc-endpoint');
 const bcCloseFinish = byId<HTMLInputElement>('bc-close-finish');
 const bcTestBtn = byId<HTMLButtonElement>('bc-test');
@@ -3940,14 +3942,14 @@ browserTitle.addEventListener('click', () => {
 
 /** 各接入方式各自需要哪些字段行(其余整行隐藏,免让用户面对无关输入框) */
 const BC_PROVIDER_FIELDS: Record<string, string[]> = {
-    adspower: ['bc-row-apibase', 'bc-row-profile'],
+    adspower: ['bc-row-apibase', 'bc-row-profile', 'bc-row-apikey'],
     manual: ['bc-row-endpoint'],
 };
 
 /** 按当前接入方式显示/隐藏参数行 */
 function applyProviderFields(provider: string): void {
     const want = BC_PROVIDER_FIELDS[provider] ?? ['bc-row-endpoint'];
-    for (const id of ['bc-row-apibase', 'bc-row-profile', 'bc-row-endpoint']) {
+    for (const id of ['bc-row-apibase', 'bc-row-profile', 'bc-row-apikey', 'bc-row-endpoint']) {
         document.getElementById(id)?.classList.toggle('hidden', !want.includes(id));
     }
     // 手动填端点方式下浏览器不是本程序启的,收尾恒不关闭,故该开关无意义
@@ -3967,6 +3969,7 @@ function applyBrowserConfig(cfg: BrowserConfig): void {
     applyProviderFields(cfg.external.provider);
     bcApiBase.value = cfg.external.apiBase;
     bcProfileId.value = cfg.external.profileId;
+    bcApiKey.value = cfg.external.apiKey;
     bcEndpoint.value = cfg.external.endpoint;
     bcCloseFinish.checked = cfg.external.closeOnFinish;
     bcChrome.checked = cfg.useSystemChrome;
@@ -3986,6 +3989,7 @@ async function saveExternal(patch: Partial<ExternalBrowserConfig>): Promise<void
         endpoint: bcEndpoint.value,
         apiBase: bcApiBase.value,
         profileId: bcProfileId.value,
+        apiKey: bcApiKey.value,
         closeOnFinish: bcCloseFinish.checked,
     };
     const cfg = await window.electronAPI.setBrowserConfig({ external: { ...current, ...patch } });
@@ -4085,6 +4089,10 @@ bcApiBase.addEventListener('change', () => {
 
 bcProfileId.addEventListener('change', () => {
     void saveExternal({ profileId: bcProfileId.value });
+});
+
+bcApiKey.addEventListener('change', () => {
+    void saveExternal({ apiKey: bcApiKey.value });
 });
 
 bcEndpoint.addEventListener('change', () => {

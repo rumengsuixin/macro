@@ -1,10 +1,20 @@
 // AdsPower 提供方:经其「本地 API」启动 / 关闭一个指纹环境,拿到 CDP 端点供 Playwright 接管。
-// 契约(以本机 AdsPower 客户端「设置 → Local API」显示的端口为准):
-//   GET {apiBase}/api/v1/browser/start?user_id=<环境编号>&open_tabs=1 → data.ws.puppeteer
+//
+// 契约出处:官方文档 localapi-doc-en.adspower.com(Open Browser / API Overview 两页),核对于 2026-08-26。
+// 端口以本机客户端「设置 → Local API」显示为准(官方默认 local.adspower.net:50325 或 localhost:50325)。
+//   GET {apiBase}/api/v1/browser/start?user_id=<环境编号>&open_tabs=1
+//     → 成功 {code:0, data:{ws:{puppeteer,selenium}, debug_port, webdriver}, msg:"success"}
+//     → 失败 {code:-1, data:{}, msg:"failed"}
 //   GET {apiBase}/api/v1/browser/stop?user_id=<环境编号>
-// 两个反直觉点:
+//   open_tabs:0=打开平台/历史页(默认) 1=不打开(需客户端 V2.4.2.9+);低版本会忽略该参数,不影响启动。
+//
+// 三个反直觉点(踩过就知道):
 //   ① 失败时 HTTP 仍是 200 —— 必须判 body 的 code(非 0 即失败),不能只判状态码;
-//   ② 本地 API 限速约 1 次/秒 —— 并发或过快调用会直接被拒,故本模块内串行 + 最小间隔。
+//   ② 客户端开启「安全验证」后,**所有**调用都要求 Authorization: Bearer <apiKey>,不带一律被拒;
+//      未开启时不需要,故 apiKey 留空即不发该头(发空头反而可能被判非法);
+//   ③ 限速按环境数分级(0-200 环境 2 次/秒、200-5000 是 5、更多是 10;v2.8.2.1 起),
+//      **另有一个端点子集固定 1 次/秒**——官方把该子集列成图片、文本版拿不到,无法确认 start/stop
+//      是否在内。故这里取最严的 1 次/秒(间隔 1.1s)保守串行:慢一点总好过被拒。
 // 零新依赖:Electron 33 → Node 20,fetch / AbortSignal.timeout 均为内置(同 runtime-client.ts)。
 import type { ExternalBrowserConfig } from '../macro-types';
 import type { BrowserProvider, LaunchedBrowser } from './types';
@@ -13,7 +23,7 @@ import { logInfo } from '../logger';
 
 /** 单次请求超时(毫秒)。启动一个环境要拉起整个浏览器,给足时间 */
 const REQ_TIMEOUT_MS = 60000;
-/** 两次调用之间的最小间隔(毫秒);官方限速约 1 次/秒,留一点余量 */
+/** 两次调用之间的最小间隔(毫秒)。取官方最严档 1 次/秒 + 余量,理由见文件头③ */
 const MIN_INTERVAL_MS = 1100;
 /** 默认基址。刻意写 IPv4 字面量:localhost 在部分机器先解析到 ::1,而服务发布在 IPv4 */
 export const ADSPOWER_DEFAULT_API_BASE = 'http://127.0.0.1:50325';
@@ -65,16 +75,19 @@ function describeConnError(apiBase: string, err: unknown): string {
         `连不上 AdsPower 本地 API(${apiBase}):${msg}。` +
         '请确认 AdsPower 客户端已启动并已登录,' +
         '且「设置 → Local API」中显示的端口与此处填写的一致;' +
-        '地址建议写 IPv4 字面量 127.0.0.1,localhost 在部分机器会先解析到 ::1 而连不上。'
+        '地址建议写 IPv4 字面量 127.0.0.1,localhost 在部分机器会先解析到 ::1 而连不上;' +
+        '若客户端已开启「安全验证」,还需在配置里填写接口密钥(API Key)。'
     );
 }
 
 /** 调一次本地 API。连接失败 / HTTP 非 2xx / code!=0 一律抛中文可读 Error */
-async function call<T>(apiBase: string, pathAndQuery: string): Promise<T | undefined> {
+async function call<T>(apiBase: string, pathAndQuery: string, apiKey: string): Promise<T | undefined> {
     const url = `${apiBase}${pathAndQuery}`;
+    // 仅在填了密钥时才发认证头:没开安全验证的实例不需要它,发一个空 Bearer 反而可能被判非法
+    const headers: Record<string, string> = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
     let res: Response;
     try {
-        res = await fetch(url, { signal: AbortSignal.timeout(REQ_TIMEOUT_MS) });
+        res = await fetch(url, { headers, signal: AbortSignal.timeout(REQ_TIMEOUT_MS) });
     } catch (err) {
         throw new Error(describeConnError(apiBase, err));
     }
@@ -108,6 +121,7 @@ const adsPowerProvider: BrowserProvider = {
     async start(cfg: ExternalBrowserConfig): Promise<LaunchedBrowser> {
         const apiBase = resolveApiBase(cfg.apiBase);
         const profileId = (cfg.profileId || '').trim();
+        const apiKey = (cfg.apiKey || '').trim();
         if (!profileId) {
             throw new Error('未填写 AdsPower 环境编号(user_id)。请在「回放浏览器来源」里填入要使用的环境编号。');
         }
@@ -116,7 +130,8 @@ const adsPowerProvider: BrowserProvider = {
         const data = await serialize(() =>
             call<StartData>(
                 apiBase,
-                `/api/v1/browser/start?user_id=${encodeURIComponent(profileId)}&open_tabs=1`
+                `/api/v1/browser/start?user_id=${encodeURIComponent(profileId)}&open_tabs=1`,
+                apiKey
             )
         );
         const ws = data?.ws?.puppeteer;
@@ -134,7 +149,7 @@ const adsPowerProvider: BrowserProvider = {
                     return;
                 }
                 await serialize(() =>
-                    call(apiBase, `/api/v1/browser/stop?user_id=${encodeURIComponent(profileId)}`)
+                    call(apiBase, `/api/v1/browser/stop?user_id=${encodeURIComponent(profileId)}`, apiKey)
                 );
                 logInfo(`AdsPower:环境 ${profileId} 已关闭。`);
             },

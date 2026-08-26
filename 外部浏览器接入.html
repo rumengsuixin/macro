@@ -248,7 +248,7 @@
     <li>启动 AdsPower 客户端<strong>并登录</strong>（本地 API 只在客户端运行时可用）。</li>
     <li>在 AdsPower 里打开「设置 → Local API」，确认接口已开启，记下显示的地址与端口。</li>
     <li>在本程序侧栏展开「登录状态复用」面板，勾选<strong>外部浏览器</strong>。</li>
-    <li>接入方式选 <strong>AdsPower</strong>，填入上一步的地址（如 <code>http://127.0.0.1:50325</code>）与要使用的<strong>环境编号</strong>。</li>
+    <li>接入方式选 <strong>AdsPower</strong>，填入上一步的地址（如 <code>http://127.0.0.1:50325</code>）与要使用的<strong>环境编号</strong>。<strong>若客户端开启了「安全验证」，还要填接口密钥</strong>——开启后所有调用都必须带它，不带一律被拒；没开就留空。</li>
     <li>点<strong>🔌 测试连接</strong>。成功会显示现有页面数；失败会给出具体原因。</li>
 </ol>
 
@@ -337,6 +337,7 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
         "endpoint": "",
         "apiBase": "http://127.0.0.1:50325",
         "profileId": "环境编号",
+        "apiKey": "",
         "closeOnFinish": true
     },
     "persistProfile": false,
@@ -355,6 +356,7 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
         <tr><td><code>external.endpoint</code></td><td>字符串</td><td>仅 <code>manual</code> 用</td></tr>
         <tr><td><code>external.apiBase</code></td><td>字符串</td><td>仅 <code>adspower</code> 用，缺省 <code>http://127.0.0.1:50325</code></td></tr>
         <tr><td><code>external.profileId</code></td><td>字符串</td><td>仅 <code>adspower</code> 用，即其接口的 <code>user_id</code></td></tr>
+        <tr><td><code>external.apiKey</code></td><td>字符串</td><td>仅 <code>adspower</code> 用。<strong>仅当对方开启「安全验证」时必填</strong>，届时所有调用都需带 <code>Authorization: Bearer</code>；未开启则留空（留空时不发该头）</td></tr>
         <tr><td><code>external.closeOnFinish</code></td><td>布尔</td><td>缺省 <code>true</code>。关掉则回放结束后环境保持开启；<code>manual</code> 方式恒不关闭</td></tr>
     </tbody>
 </table>
@@ -373,13 +375,37 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
 <p>环境编号填错了。注意本地接口失败时 HTTP 状态仍是 200，真正的成败看响应里的错误码——程序已按此判定并把平台原文透出。</p>
 
 <h3>连续启动多个环境时报错</h3>
-<p>本地接口限速约每秒一次。程序内部已做串行排队与最小间隔（1.1 秒），正常使用不会触发；若仍报错，说明有别的程序也在调同一个接口。</p>
+<p>本地接口有限速。官方口径是按环境数分级（0–200 个环境每秒 2 次、200–5000 每秒 5 次、更多每秒 10 次，自 v2.8.2.1 起），<strong>另有一小部分接口固定每秒 1 次</strong>——官方把该名单以图片形式给出，无法确认启动/关闭接口是否在内。程序按最严的每秒 1 次做串行排队（间隔 1.1 秒）：慢一点总好过被拒。若仍报错，多半是别的程序也在调同一接口。</p>
+
+<h3>提示需要认证 / 401 之类</h3>
+<p>客户端开了「安全验证」。到 AdsPower 里取接口密钥，填进面板的「接口密钥」一栏。</p>
 
 <h3>回放结束后环境还开着</h3>
 <p>检查「回放结束后关闭该环境」是否被关掉了。若是 <code>manual</code> 方式，则本就不会关闭。</p>
 
 <h3>接管后页面不对</h3>
 <p>指纹浏览器启动时可能自带扩展页或平台页。取页时会优先挑真正的网页（<code>http</code>/<code>https</code>），跳过扩展页；宏的第一步通常是跳转，一般不受影响。</p>
+
+<h2>契约出处与尚未采用的官方能力</h2>
+
+<p>本文与代码中的 AdsPower 接口契约，来自其官方文档 <code>localapi-doc-en.adspower.com</code> 的 <em>Open Browser</em> 与 <em>API Overview</em> 两页，核对于 2026-08-26。以下官方能力<strong>目前没有接入</strong>，需要时可再补：</p>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>能力</th><th>说明</th><th>价值</th></tr></thead>
+    <tbody>
+        <tr><td><code>cdp_mask</code></td><td>隐藏 CDP 检测，官方默认值就是开启（1）</td><td>当前靠默认值生效，未显式传参；若将来官方改默认值会失去这层保护</td></tr>
+        <tr><td><code>launch_args</code></td><td>传浏览器启动参数（如禁图片、禁通知）</td><td>可提速、可减少干扰</td></tr>
+        <tr><td><code>headless</code></td><td>由 AdsPower 侧无界面启动</td><td>可与本程序的无头开关联动</td></tr>
+        <tr><td><code>local_api</code> 文件</td><td>从本地文件读出真实接口地址，免用户手填端口</td><td>省掉「去设置里抄端口」这一步，也免填错</td></tr>
+        <tr><td>V2 接口</td><td><code>POST /api/v2/browser-profile/start</code>，JSON 请求体</td><td>当前用 V1，功能已够；V2 为后续演进方向</td></tr>
+    </tbody>
+</table>
+</div>
+
+<div class="box warn">
+    <p><strong>另需知道</strong>：本地接口需要 AdsPower <strong>付费版</strong>才有权限使用；<code>open_tabs</code> 参数要求客户端 V2.4.2.9 以上（低版本会忽略该参数，不影响启动）。</p>
+</div>
 
 <h2>自检</h2>
 
@@ -394,7 +420,7 @@ MACRO_HEADLESS=1 node scripts/verify-external-browser-replay.mjs</code></pre>
     相关源码：<code>src/core/browser-providers/</code>（抽象层与两个实现）·
     <code>src/core/macro-runner.ts</code>（接管与拆机）·
     <code>src/storage/browser-config-store.ts</code>（配置归一）。<br />
-    AdsPower 的接口路径与端口以本机客户端「设置 → Local API」显示为准；本文档记录的是通行形态。
+    AdsPower 接口契约核对自官方文档（Open Browser / API Overview），2026-08-26；端口仍以本机客户端「设置 → Local API」显示为准。
 </footer>
 
 </main>
