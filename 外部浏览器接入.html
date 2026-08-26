@@ -327,7 +327,7 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
 
 <h2>局域网远程：能不能连另一台机器上的 AdsPower</h2>
 
-<p><strong>结论：技术上勉强可行，实际不建议。</strong>下面是实测数据，不是推测。</p>
+<p><strong>结论：不成立。</strong>但卡点不在「接口能不能远程访问」——那一关实测是通的——而在拿到环境之后<strong>接管不了浏览器</strong>。下面是实测数据。</p>
 
 <h3>实测：三道坎</h3>
 
@@ -336,9 +336,9 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
     <thead><tr><th>坎</th><th>实测结果</th><th>能否绕过</th></tr></thead>
     <tbody>
         <tr>
-            <td>① 本地接口只绑回环</td>
-            <td>目标机 ping 通（0% 丢包），但 50325 / 50400 / 20725 三个端口<strong>全部连不上</strong>。官方也没有提供改监听地址的开关</td>
-            <td class="partial">可用端口转发绕过</td>
+            <td>① 接口本身能不能远程访问</td>
+            <td class="ok"><strong>能</strong>。实测 <code>netstat</code> 显示接口监听 <code>0.0.0.0</code>，用局域网 IP 访问 <code>/status</code> 返回 <code>{"code":0,"msg":"success"}</code>。<br />（此前一次排查中曾连不上，真实原因是<strong>端口填错</strong>——端口每台机器不同，不是文档默认的 50325）</td>
+            <td class="ok">不是障碍</td>
         </tr>
         <tr>
             <td>② 返回的调试地址是对方的本机地址</td>
@@ -347,12 +347,16 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
         </tr>
         <tr>
             <td>③ 调试端口只绑回环，且每次都变</td>
-            <td>实测传 <code>--remote-debugging-address=0.0.0.0</code> <strong>无效</strong>，netstat 显示仍死绑 <code>127.0.0.1</code>。而端口每次启动都不同（实测两次分别是 64541、9461）</td>
+            <td>实测 AdsPower 启动的环境，其调试端口 <code>netstat</code> 显示绑 <code>127.0.0.1</code>，局域网访问不到；端口每次启动都不同（实测 64541 / 51746）。另外给 Chromium 传 <code>--remote-debugging-address=0.0.0.0</code> <strong>无效</strong>，仍死绑回环</td>
             <td class="no"><strong>这是死结</strong></td>
         </tr>
     </tbody>
 </table>
 </div>
+
+<h3>实际会发生什么</h3>
+
+<p>如果你填对了那台机器的真实端口，流程会走到比想象中更远的地方，然后失败：接口<strong>连得上</strong> → 环境<strong>真的会启动</strong>（对方机器上弹出浏览器窗口）→ 拿到调试端点 <code>ws://127.0.0.1:&lt;端口&gt;</code> → <strong>接管失败</strong>（这个 <code>127.0.0.1</code> 指对方机器，你连不过去）。也就是说会白白启动一个环境。</p>
 
 <h3>为什么第三道坎是死结</h3>
 
