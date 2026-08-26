@@ -78,14 +78,40 @@ interface StartData {
     debug_port?: string;
 }
 
-/** 把连接失败翻译成可操作的中文提示(而不是干巴巴的 fetch failed) */
+/** 填的地址是不是指向本机(回环)。非回环 = 用户在试图连另一台机器,失败原因与本地场景完全不同 */
+function isLoopbackBase(apiBase: string): boolean {
+    try {
+        const host = new URL(apiBase).hostname.toLowerCase();
+        return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host.startsWith('local.adspower.');
+    } catch {
+        return true; // 解析不了就按本地处置(提示更常用)
+    }
+}
+
+/**
+ * 把连接失败翻译成可操作的中文提示(而不是干巴巴的 fetch failed)。
+ * **按「本机 / 远程」分两套说辞**——同一句「建议写 127.0.0.1」在远程场景是纯添乱:
+ * 用户明明想连另一台机器,却被建议改回本机地址。远程连不上几乎必然是「只绑回环」导致的,
+ * 那是架构问题,不是填错地址。
+ */
 function describeConnError(apiBase: string, err: unknown): string {
     const msg = err instanceof Error ? err.message : String(err);
+    if (!isLoopbackBase(apiBase)) {
+        return (
+            `连不上 AdsPower 本地 API(${apiBase}):${msg}。` +
+            '看地址是想连**另一台机器**——AdsPower 的本地接口只监听该机器自己的 127.0.0.1,' +
+            '不对局域网开放(官方也没有提供改监听地址的开关),所以隔着网络直接连必然失败。' +
+            '推荐把本程序装到那台机器上直接运行(最省事);' +
+            '若确需远程,需要在那台机器上做端口转发,且**浏览器调试端口每次启动都不同**、也得一并转发,' +
+            '实际很难维护——详见《外部浏览器接入》文档「局域网远程」一节。'
+        );
+    }
     return (
         `连不上 AdsPower 本地 API(${apiBase}):${msg}。` +
-        '请确认 AdsPower 客户端已启动并已登录,' +
-        '且「设置 → Local API」中显示的端口与此处填写的一致;' +
-        '地址建议写 IPv4 字面量 127.0.0.1,localhost 在部分机器会先解析到 ::1 而连不上;' +
+        '请确认 AdsPower 客户端已启动并已登录;' +
+        '**接口地址建议留空让程序自动探测**(端口每台机器不同,且邻近端口上可能跑着 AdsPower 的其它内部服务,' +
+        '手填极易连到那些服务上——表现为能连通但所有调用都被拒);' +
+        '确需手填时以「设置 → Local API」显示为准,并写 127.0.0.1 而非 localhost;' +
         '若客户端已开启「安全验证」,还需在配置里填写接口密钥(API Key)。'
     );
 }

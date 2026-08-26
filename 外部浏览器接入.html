@@ -325,6 +325,61 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
     <p>这种方式下，<strong>回放结束不会关闭浏览器</strong>——它不是本程序启动的，就不该由本程序关闭。面板里的「回放结束后关闭该环境」开关对它无效（会自动置灰）。</p>
 </div>
 
+<h2>局域网远程：能不能连另一台机器上的 AdsPower</h2>
+
+<p><strong>结论：技术上勉强可行，实际不建议。</strong>下面是实测数据，不是推测。</p>
+
+<h3>实测：三道坎</h3>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>坎</th><th>实测结果</th><th>能否绕过</th></tr></thead>
+    <tbody>
+        <tr>
+            <td>① 本地接口只绑回环</td>
+            <td>目标机 ping 通（0% 丢包），但 50325 / 50400 / 20725 三个端口<strong>全部连不上</strong>。官方也没有提供改监听地址的开关</td>
+            <td class="partial">可用端口转发绕过</td>
+        </tr>
+        <tr>
+            <td>② 返回的调试地址是对方的本机地址</td>
+            <td>启动接口返回 <code>ws://127.0.0.1:&lt;端口&gt;</code>，这个 <code>127.0.0.1</code> 指的是<strong>对方机器</strong>。本程序拿到后会去连<strong>你这台</strong>的同名端口，必然失败</td>
+            <td class="partial">需改代码做主机重写</td>
+        </tr>
+        <tr>
+            <td>③ 调试端口只绑回环，且每次都变</td>
+            <td>实测传 <code>--remote-debugging-address=0.0.0.0</code> <strong>无效</strong>，netstat 显示仍死绑 <code>127.0.0.1</code>。而端口每次启动都不同（实测两次分别是 64541、9461）</td>
+            <td class="no"><strong>这是死结</strong></td>
+        </tr>
+    </tbody>
+</table>
+</div>
+
+<h3>为什么第三道坎是死结</h3>
+
+<p>端口转发必须<strong>预先知道端口</strong>才能配置，而浏览器调试端口每次启动环境都不一样。这意味着每跑一个环境就要现配一条转发规则——而转发器又必须跑在对方机器上，你这边无法远程创建。</p>
+
+<p>顺带一提，端口转发本身是通的：实测「转发 + CDP 全链路」可以完整工作（连接、新建页、导航、读 DOM 都正常），Chrome 甚至会按请求的 Host 头自动改写返回的调试地址。<strong>卡住的只有"端口不可预知"这一点。</strong></p>
+
+<h3>还有一层安全代价</h3>
+
+<div class="box danger">
+    <p>官方明确写着：给成员 API 权限<strong>等于给完全权限</strong>（能看到密码信息）。把接口暴露到局域网，等于把账号控制权放到网络上。真要做，至少要绑定到指定网卡、防火墙限定来源 IP、并开启安全验证用 API Key。</p>
+</div>
+
+<h3>推荐做法</h3>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>方案</th><th>评价</th></tr></thead>
+    <tbody>
+        <tr><td><strong>把本程序装到那台机器上运行</strong></td><td class="ok">最省事，三道坎全绕过。本程序是桌面应用，让程序去就环境，比让环境隔着网络来就程序简单得多</td></tr>
+        <tr><td>在那台机器上跑本程序，你用远程桌面操作</td><td class="ok">把"远程控制"交给成熟的 RDP/VNC，而不是在调试协议层面自己重造</td></tr>
+        <tr><td>每台机器各装 AdsPower，用无界面模式 + API Key</td><td class="ok">官方方案：有界面模式下一个账号只能登录一台设备，<strong>无界面模式才允许多设备</strong>，API Key 正是为此设计</td></tr>
+        <tr><td>端口转发 + 改代码做主机重写</td><td class="no">卡在坎 ③，每个环境都要现配转发，不可维护</td></tr>
+    </tbody>
+</table>
+</div>
+
 <h2>能力矩阵（重要）</h2>
 
 <p>接管外部浏览器时，<strong>主干能力必须可用</strong>，另有四项为特定业务攒出来的定制能力属于「能用就用」——不为它们做兼容工程。下表是 <code>verify-external-browser-replay.mjs</code> 的实测结论：</p>
