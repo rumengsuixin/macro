@@ -1,6 +1,13 @@
 // AdsPower 提供方:经其「本地 API」启动 / 关闭一个指纹环境,拿到 CDP 端点供 Playwright 接管。
 //
-// 契约出处:官方文档 localapi-doc-en.adspower.com(Open Browser / API Overview 两页),核对于 2026-08-26。
+// 契约出处:官方文档 localapi-doc-en.adspower.com(Open Browser / API Overview / Code Samples 三页)
+// 与官方仓库 github.com/AdsPower/localAPI,核对于 2026-08-26。
+// **接管方式是官方主推用法,不是绕路**:官方 Code Samples 页就有 Playwright 示例,与本实现逐条一致——
+//   connectOverCDP(data.ws.puppeteer) → browser.contexts()[0](复用已有会话而非新建)→ 取页;
+//   认证头亦为 Authorization: Bearer <apiKey>。data.ws 对象本就为此设计:selenium 键给 Selenium 的
+//   debuggerAddress,puppeteer 键给 Puppeteer/Playwright 的 CDP 连接。
+// ⚠️ 准入门槛官方两处口径不一:API Overview 说「付费版」,GitHub README 说「团队协作版」。
+//   无法从文档判定孰为现行,故连接失败时的提示里不下断言,只引导用户自查客户端与套餐。
 // 端口以本机客户端「设置 → Local API」显示为准(官方默认 local.adspower.net:50325 或 localhost:50325)。
 //   GET {apiBase}/api/v1/browser/start?user_id=<环境编号>&open_tabs=1
 //     → 成功 {code:0, data:{ws:{puppeteer,selenium}, debug_port, webdriver}, msg:"success"}

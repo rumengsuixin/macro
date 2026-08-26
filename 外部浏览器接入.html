@@ -238,6 +238,28 @@
 
 <p>接入层做成了<strong>提供方（provider）抽象</strong>，AdsPower 只是第一个实现。新增一家指纹浏览器 = 加一个实现文件 + 注册表末尾一行 <code>import</code>，回放引擎与前端都不用改。</p>
 
+<h2>这是官方支持的用法吗</h2>
+
+<p><strong>是。</strong>AdsPower 官方文档的示例代码页同时覆盖 Selenium、Puppeteer、Playwright 三个自动化库，其中 Playwright 有 Python 与 JavaScript 两份独立示例。本程序的接管方式与官方示例逐条一致：</p>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>环节</th><th>官方示例</th><th>本程序</th></tr></thead>
+    <tbody>
+        <tr><td>连接</td><td><code>chromium.connectOverCDP(res.data.data.ws.puppeteer)</code></td><td>同一函数、同一字段</td></tr>
+        <tr><td>取上下文</td><td><code>browser.contexts()[0]</code>——复用已有会话，不新建</td><td>同</td></tr>
+        <tr><td>取页</td><td>Python 取 <code>pages[0]</code>，JS 用 <code>newPage()</code></td><td>优先真网页，退而 <code>pages[0]</code>，都没有才新建</td></tr>
+        <tr><td>认证</td><td><code>Authorization: Bearer &lt;apiKey&gt;</code></td><td>同（填了密钥才发）</td></tr>
+    </tbody>
+</table>
+</div>
+
+<p>启动接口返回的 <code>data.ws</code> 对象本就是为此设计的——<code>selenium</code> 键给 Selenium 的 <code>debuggerAddress</code>，<code>puppeteer</code> 键给 Puppeteer / Playwright 的 CDP 连接。所以这不是绕路，是接口的既定用途。</p>
+
+<div class="box warn">
+    <p><strong>需要自行核实的一点：准入门槛官方两处口径不一致。</strong>API Overview 页写「购买付费版的用户获得 API 使用权限」，而官方 GitHub 仓库 README 写「API access is limited to Users of AdsPower <em>team collaboration version</em>（团队协作版）」。团队协作版比「任意付费版」严格得多，无法从文档判断哪个是现行口径（可能是新旧文档不同步）。<strong>请以自己账号在客户端里的实际情况为准</strong>——若本地 API 用不了，仍可退回下面的「手动填调试端点」方式。</p>
+</div>
+
 <h2>两种接入方式</h2>
 
 <h3>方式一：AdsPower（指纹浏览器）</h3>
@@ -404,7 +426,7 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
 </div>
 
 <div class="box warn">
-    <p><strong>另需知道</strong>：本地接口需要 AdsPower <strong>付费版</strong>才有权限使用；<code>open_tabs</code> 参数要求客户端 V2.4.2.9 以上（低版本会忽略该参数，不影响启动）。</p>
+    <p><strong>另需知道</strong>：本地接口的准入门槛见上文「这是官方支持的用法吗」一节的提示（官方两处口径不一致，需自行核实）；<code>open_tabs</code> 参数要求客户端 V2.4.2.9 以上（低版本会忽略该参数，不影响启动）。</p>
 </div>
 
 <h2>自检</h2>
@@ -420,7 +442,7 @@ MACRO_HEADLESS=1 node scripts/verify-external-browser-replay.mjs</code></pre>
     相关源码：<code>src/core/browser-providers/</code>（抽象层与两个实现）·
     <code>src/core/macro-runner.ts</code>（接管与拆机）·
     <code>src/storage/browser-config-store.ts</code>（配置归一）。<br />
-    AdsPower 接口契约核对自官方文档（Open Browser / API Overview），2026-08-26；端口仍以本机客户端「设置 → Local API」显示为准。
+    AdsPower 接口契约核对自官方文档（Open Browser / API Overview / Code Samples）与官方仓库 github.com/AdsPower/localAPI，2026-08-26；端口仍以本机客户端「设置 → Local API」显示为准（官方亦提示端口可能变化）。
 </footer>
 
 </main>
