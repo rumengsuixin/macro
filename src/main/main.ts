@@ -1004,43 +1004,62 @@ function registerIpc(): void {
     });
 }
 
-/** 依据 browser-config.json 组装回放会话选项(持久化目录 + 录制 cookie 注入) */
+/** 依据 browser-config.json 组装回放会话选项(外部浏览器 / 持久化目录 + 录制 cookie 注入) */
 async function buildSessionOptions(): Promise<SessionOptions> {
     const cfg = loadBrowserConfig(browserConfigPath, defaultProfileDir);
     const options: SessionOptions = {};
-    // 优先用本机真 Chrome/Edge 内核回放(反检测);core 层据此走内核回退链
-    options.preferSystemChrome = cfg.useSystemChrome;
-    if (cfg.useSystemChrome) {
-        logInfo('回放将优先尝试本机 Chrome/Edge 内核(反检测),失败回退捆绑 Chromium。');
-    }
-    if (cfg.persistProfile) {
-        // 兜底建目录,避免 launchPersistentContext 因目录不存在报错
-        if (!fs.existsSync(cfg.userDataDir)) {
-            fs.mkdirSync(cfg.userDataDir, { recursive: true });
+    // 接管外部浏览器:整套「自启」专属选项一律不组装(拦截规则 / 回放行为档不在此列,它们对两种来源都生效)。
+    // 逐条说明为什么不是「顺带也带上」——① 内核回退链无意义(浏览器不是我们启的);② 持久化目录会被忽略;
+    // ③ cookie/localStorage 注入**有害**:外部环境自带维护好的登录态,再灌一份录制期的旧 cookie
+    // 只会污染它、甚至把已登录的账号顶掉。
+    if (cfg.launchMode === 'external') {
+        options.externalBrowser = cfg.external;
+        const target =
+            cfg.external.provider === 'adspower'
+                ? `环境 ${cfg.external.profileId || '(未填)'} @ ${cfg.external.apiBase}`
+                : cfg.external.endpoint || '(未填端点)';
+        logInfo(`回放将接管外部浏览器:${cfg.external.provider} → ${target}`);
+        if (cfg.persistProfile || cfg.injectRecordingSession || cfg.injectRecordingLocalStorage) {
+            logInfo(
+                '注意:接管外部浏览器时,持久化目录 / 录制 cookie / 录制 localStorage 三项注入一律跳过' +
+                    '(外部环境自带登录态,注入反而会污染它)。'
+            );
         }
-        options.userDataDir = cfg.userDataDir;
-        logInfo(`回放将复用持久化浏览器目录:${cfg.userDataDir}`);
-    }
-    if (cfg.injectRecordingSession) {
-        // webview 用默认 session,这里导出其全部 cookies 注入回放
-        const electronCookies = await session.defaultSession.cookies.get({});
-        const cookies = toPlaywrightCookies(electronCookies);
-        if (cookies.length > 0) {
-            options.cookies = cookies;
-            logInfo(`将注入录制会话 cookies:${cookies.length} 条`);
-        } else {
-            logInfo('录制会话无可注入的 cookies(默认 session 为空)。');
+    } else {
+        // 优先用本机真 Chrome/Edge 内核回放(反检测);core 层据此走内核回退链
+        options.preferSystemChrome = cfg.useSystemChrome;
+        if (cfg.useSystemChrome) {
+            logInfo('回放将优先尝试本机 Chrome/Edge 内核(反检测),失败回退捆绑 Chromium。');
         }
-    }
-    if (cfg.injectRecordingLocalStorage) {
-        // localStorage 无 session 级 API,只能在录制 webview 页面上下文里读;且按 origin 隔离,
-        // 实时 webview 只能拿到「当前页面所在 origin」的 localStorage(已在文档注明此限制)。
-        const ls = await captureRecordingLocalStorage();
-        if (ls) {
-            options.localStorage = { [ls.origin]: ls.items };
-            logInfo(`将注入录制 localStorage:origin ${ls.origin},共 ${Object.keys(ls.items).length} 条`);
-        } else {
-            logInfo('录制会话无可注入的 localStorage(当前页非 http(s) 或为空)。');
+        if (cfg.persistProfile) {
+            // 兜底建目录,避免 launchPersistentContext 因目录不存在报错
+            if (!fs.existsSync(cfg.userDataDir)) {
+                fs.mkdirSync(cfg.userDataDir, { recursive: true });
+            }
+            options.userDataDir = cfg.userDataDir;
+            logInfo(`回放将复用持久化浏览器目录:${cfg.userDataDir}`);
+        }
+        if (cfg.injectRecordingSession) {
+            // webview 用默认 session,这里导出其全部 cookies 注入回放
+            const electronCookies = await session.defaultSession.cookies.get({});
+            const cookies = toPlaywrightCookies(electronCookies);
+            if (cookies.length > 0) {
+                options.cookies = cookies;
+                logInfo(`将注入录制会话 cookies:${cookies.length} 条`);
+            } else {
+                logInfo('录制会话无可注入的 cookies(默认 session 为空)。');
+            }
+        }
+        if (cfg.injectRecordingLocalStorage) {
+            // localStorage 无 session 级 API,只能在录制 webview 页面上下文里读;且按 origin 隔离,
+            // 实时 webview 只能拿到「当前页面所在 origin」的 localStorage(已在文档注明此限制)。
+            const ls = await captureRecordingLocalStorage();
+            if (ls) {
+                options.localStorage = { [ls.origin]: ls.items };
+                logInfo(`将注入录制 localStorage:origin ${ls.origin},共 ${Object.keys(ls.items).length} 条`);
+            } else {
+                logInfo('录制会话无可注入的 localStorage(当前页非 http(s) 或为空)。');
+            }
         }
     }
     // 回放端请求改写 + 只记录不修改支路:复用录制端同一份 request-rules.json(与录制端共用),

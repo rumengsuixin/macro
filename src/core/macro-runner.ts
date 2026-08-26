@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import type {
     Macro,
     Step,
+    ExternalBrowserConfig,
     PauseStep,
     RunResult,
     RunError,
@@ -44,6 +45,7 @@ import type {
 import { extract, type PaginationContext } from './extractor';
 import type { ResumeStore } from './resume-store';
 import { DownloadManager } from './download-manager';
+import { startExternalBrowser, type LaunchedBrowser } from './browser-providers';
 import {
     matchRule,
     matchBlockRule,
@@ -205,6 +207,13 @@ export class MacroRunner {
     private cancelled = false;
     /** 当前 context 引用:停止时主动关闭以打断正在进行的 Playwright 操作(慢步骤/提取阶段) */
     private activeContext: BrowserContext | null = null;
+    /**
+     * 当前 browser 引用。**只在接管外部浏览器时使用**:那时 context 是对方浏览器的默认 context,
+     * 关它等于替用户关浏览器;停止/拆机应该断的是我们这一侧的 CDP 连接,即关 browser。
+     */
+    private activeBrowser: Browser | null = null;
+    /** 当前外部浏览器句柄(接管模式才有);其 stop() 由拆机 finally 保证调用,漏调会让对方平台以为环境仍在运行 */
+    private launchedExternal: LaunchedBrowser | null = null;
     /** 当前活动页(跟随弹窗切换):回放端「页面内 fetch」重发用它在页面上下文执行 */
     private activePage: Page | null = null;
 
@@ -370,7 +379,11 @@ export class MacroRunner {
         this.cancelled = true;
         this.clearResendTimers(); // 停止:清掉未触发的重发定时器
         void this.detachAllDumpCdp(); // 停止:卸载 dump CDP 会话(须早于 context 关闭)
-        if (this.activeContext) {
+        if (this.activeBrowser) {
+            // 接管外部浏览器:断我们这侧的 CDP 连接即可打断操作。**不关 context**——那是对方浏览器的
+            // 默认 context,关它等于替用户关浏览器。环境本身的关闭交给拆机 finally 的 provider.stop()。
+            this.activeBrowser.close().catch(() => undefined);
+        } else if (this.activeContext) {
             // 关闭失败(如已关)静默忽略;正在进行的操作会抛 "Target closed" 由 run() 的 catch 兜住
             this.activeContext.close().catch(() => undefined);
         }
@@ -450,86 +463,97 @@ export class MacroRunner {
         };
 
         try {
-            // 默认有头(回放可视);设置 MACRO_HEADLESS=1 可无头运行(便于自动化测试)
-            const headless = process.env.MACRO_HEADLESS === '1';
+            // 回放浏览器来源分支:接管外部浏览器(指纹浏览器 / 已开 CDP 端口的浏览器)时,下面整套
+            // 「自启」路径一律不走——内核回退链 / 反检测启动参数 / 持久化目录 / context 规整,都是为
+            // 自启 Chromium 准备的,对外部环境无益甚至有害(对方自带的指纹比我们伪造的高一个数量级)。
+            const ext = this.session.externalBrowser ?? null;
+            if (ext) {
+                const taken = await this.connectExternalBrowser(ext);
+                browser = taken.browser;
+                context = taken.context;
+                page = taken.page;
+            } else {
+                // 默认有头(回放可视);设置 MACRO_HEADLESS=1 可无头运行(便于自动化测试)
+                const headless = process.env.MACRO_HEADLESS === '1';
 
-            // 反检测加固:去掉自动化开关与 infobar,抑制 navigator.webdriver(对所有内核生效)
-            const hardenedArgs = [
-                '--disable-blink-features=AutomationControlled',
-                '--no-first-run',
-                '--no-default-browser-check',
-            ];
-            const ignoreDefaultArgs = ['--enable-automation'];
+                // 反检测加固:去掉自动化开关与 infobar,抑制 navigator.webdriver(对所有内核生效)
+                const hardenedArgs = [
+                    '--disable-blink-features=AutomationControlled',
+                    '--no-first-run',
+                    '--no-default-browser-check',
+                ];
+                const ignoreDefaultArgs = ['--enable-automation'];
 
-            // 内核优选回退链:优先本机真 Chrome → 本机 Edge → 捆绑 Chromium(undefined)。
-            // 真品牌内核(Chrome/Edge)指纹更接近真实用户;Windows 10 必带 Edge,故几乎总能命中真品牌。
-            const channelChain: Array<string | undefined> = this.session.preferSystemChrome
-                ? ['chrome', 'msedge', undefined]
-                : [undefined];
+                // 内核优选回退链:优先本机真 Chrome → 本机 Edge → 捆绑 Chromium(undefined)。
+                // 真品牌内核(Chrome/Edge)指纹更接近真实用户;Windows 10 必带 Edge,故几乎总能命中真品牌。
+                const channelChain: Array<string | undefined> = this.session.preferSystemChrome
+                    ? ['chrome', 'msedge', undefined]
+                    : [undefined];
 
-            // 仅在回退到捆绑 Chromium 时规整 context(其默认指纹偏「测试版」);
-            // 真 Chrome/Edge 自身 UA 已是合法品牌串,覆盖反而易与 Sec-CH-UA 等版本错配,故不动。
-            const bundledContextOptions = {
-                userAgent:
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-                    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                locale: 'zh-CN',
-                viewport: { width: 1280, height: 800 },
-            };
-
-            // 通用下载捕获:允许下载;落盘由 DownloadManager 统一处理(对所有 mode 生效)
-            const downloadContextOptions = { acceptDownloads: true };
-
-            let lastErr: unknown = null;
-            for (const channel of channelChain) {
-                const isBundled = !channel;
-                const launchOpts = {
-                    headless,
-                    args: hardenedArgs,
-                    ignoreDefaultArgs,
-                    ...(channel ? { channel } : {}),
+                // 仅在回退到捆绑 Chromium 时规整 context(其默认指纹偏「测试版」);
+                // 真 Chrome/Edge 自身 UA 已是合法品牌串,覆盖反而易与 Sec-CH-UA 等版本错配,故不动。
+                const bundledContextOptions = {
+                    userAgent:
+                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+                        '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    locale: 'zh-CN',
+                    viewport: { width: 1280, height: 800 },
                 };
-                try {
-                    if (this.session.userDataDir) {
-                        // 持久化 profile:跨次回放复用同一目录(含 cookie/localStorage),登录态长期有效
-                        context = await chromium.launchPersistentContext(this.session.userDataDir, {
-                            ...launchOpts,
-                            ...downloadContextOptions,
-                            ...(isBundled ? bundledContextOptions : {}),
-                        });
-                        page = context.pages()[0] ?? (await context.newPage());
-                    } else {
-                        browser = await chromium.launch(launchOpts);
-                        context = await browser.newContext({
-                            ...downloadContextOptions,
-                            ...(isBundled ? bundledContextOptions : {}),
-                        });
-                        page = await context.newPage();
-                    }
-                    logInfo(
-                        `回放浏览器内核:${channel ?? '捆绑 Chromium'}` +
-                            `${this.session.userDataDir ? '(持久化目录)' : ''}。`
-                    );
-                    lastErr = null;
-                    break;
-                } catch (err) {
-                    // 该内核不可用(如未装 Chrome)→ 清理半开资源,尝试下一个回退
-                    lastErr = err;
-                    logInfo(`内核 ${channel ?? '捆绑 Chromium'} 启动失败,尝试下一回退:${(err as Error).message}`);
-                    if (browser) {
-                        try {
-                            await browser.close();
-                        } catch {
-                            /* 忽略清理异常 */
+
+                // 通用下载捕获:允许下载;落盘由 DownloadManager 统一处理(对所有 mode 生效)
+                const downloadContextOptions = { acceptDownloads: true };
+
+                let lastErr: unknown = null;
+                for (const channel of channelChain) {
+                    const isBundled = !channel;
+                    const launchOpts = {
+                        headless,
+                        args: hardenedArgs,
+                        ignoreDefaultArgs,
+                        ...(channel ? { channel } : {}),
+                    };
+                    try {
+                        if (this.session.userDataDir) {
+                            // 持久化 profile:跨次回放复用同一目录(含 cookie/localStorage),登录态长期有效
+                            context = await chromium.launchPersistentContext(this.session.userDataDir, {
+                                ...launchOpts,
+                                ...downloadContextOptions,
+                                ...(isBundled ? bundledContextOptions : {}),
+                            });
+                            page = context.pages()[0] ?? (await context.newPage());
+                        } else {
+                            browser = await chromium.launch(launchOpts);
+                            context = await browser.newContext({
+                                ...downloadContextOptions,
+                                ...(isBundled ? bundledContextOptions : {}),
+                            });
+                            page = await context.newPage();
                         }
-                        browser = null;
+                        logInfo(
+                            `回放浏览器内核:${channel ?? '捆绑 Chromium'}` +
+                                `${this.session.userDataDir ? '(持久化目录)' : ''}。`
+                        );
+                        lastErr = null;
+                        break;
+                    } catch (err) {
+                        // 该内核不可用(如未装 Chrome)→ 清理半开资源,尝试下一个回退
+                        lastErr = err;
+                        logInfo(`内核 ${channel ?? '捆绑 Chromium'} 启动失败,尝试下一回退:${(err as Error).message}`);
+                        if (browser) {
+                            try {
+                                await browser.close();
+                            } catch {
+                                /* 忽略清理异常 */
+                            }
+                            browser = null;
+                        }
+                        context = null;
+                        page = null;
                     }
-                    context = null;
-                    page = null;
                 }
-            }
-            if (!context || !page) {
-                throw lastErr ?? new Error('所有浏览器内核均启动失败。');
+                if (!context || !page) {
+                    throw lastErr ?? new Error('所有浏览器内核均启动失败。');
+                }
             }
             // 持有 context 引用,供 cancel() 停止时主动关闭以打断正在进行的操作
             this.activeContext = context;
@@ -542,30 +566,37 @@ export class MacroRunner {
             // 建 route handler + 常挂记录监听 + 应用初始配置;之后 main 侧 fs.watchFile 经 updateRequestRules 热更新。
             await this.setupRequestHandling(context);
 
-            // 反检测注入脚本(必须在任何导航前注册;早于 cookie 注入):抹掉自动化痕迹、补齐常见浏览器特征
-            await context.addInitScript(() => {
-                // navigator.webdriver 兜底置空(即便已用 --disable-blink-features 抑制)
-                Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-                // 补 window.chrome runtime(部分检测脚本据此判定是否真 Chrome)
-                const w = window as unknown as { chrome?: unknown };
-                if (!w.chrome) {
-                    w.chrome = { runtime: {} };
-                }
-                // permissions.query 对 notifications 返回与真实浏览器一致的状态(自动化常暴露此处不一致)
-                const perms = window.navigator.permissions;
-                const origQuery = perms.query.bind(perms);
-                perms.query = (params: PermissionDescriptor): Promise<PermissionStatus> =>
-                    params && (params as { name?: string }).name === 'notifications'
-                        ? Promise.resolve({ state: Notification.permission } as PermissionStatus)
-                        : origQuery(params);
-                // languages / plugins 非空(无头/测试内核常为空,易被识别)
-                if (!navigator.languages || navigator.languages.length === 0) {
-                    Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh'] });
-                }
-                if (!navigator.plugins || navigator.plugins.length === 0) {
-                    Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
-                }
-            });
+            // 反检测注入脚本(必须在任何导航前注册;早于 cookie 注入):抹掉自动化痕迹、补齐常见浏览器特征。
+            // **接管外部浏览器时整段跳过**:指纹浏览器的伪装是专业且持续对抗更新的,我们这套是给「自启的
+            // 干净 Chromium」补窟窿用的粗伪造(navigator.plugins = [1,2,3,4,5] 一眼假),覆盖上去等于把
+            // 高质量指纹改成低质量指纹,反而更容易被识别。
+            if (ext) {
+                logInfo('接管外部浏览器:跳过自建反检测注入(由该浏览器自身的指纹方案负责)。');
+            } else {
+                await context.addInitScript(() => {
+                    // navigator.webdriver 兜底置空(即便已用 --disable-blink-features 抑制)
+                    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+                    // 补 window.chrome runtime(部分检测脚本据此判定是否真 Chrome)
+                    const w = window as unknown as { chrome?: unknown };
+                    if (!w.chrome) {
+                        w.chrome = { runtime: {} };
+                    }
+                    // permissions.query 对 notifications 返回与真实浏览器一致的状态(自动化常暴露此处不一致)
+                    const perms = window.navigator.permissions;
+                    const origQuery = perms.query.bind(perms);
+                    perms.query = (params: PermissionDescriptor): Promise<PermissionStatus> =>
+                        params && (params as { name?: string }).name === 'notifications'
+                            ? Promise.resolve({ state: Notification.permission } as PermissionStatus)
+                            : origQuery(params);
+                    // languages / plugins 非空(无头/测试内核常为空,易被识别)
+                    if (!navigator.languages || navigator.languages.length === 0) {
+                        Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh'] });
+                    }
+                    if (!navigator.plugins || navigator.plugins.length === 0) {
+                        Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+                    }
+                });
+            }
 
             // JS Hook 探针:主世界注入抓取脚本 + exposeBinding 回传管子(仅当配置了 jsHooks 支路)。
             // 必须在第一个 goto 之前挂 context 上——自动覆盖初始页与后续弹窗;恒装恒抓,落盘由 jsHookWant 热控。
@@ -768,26 +799,80 @@ export class MacroRunner {
             await this.detachAllDumpCdp(); // 卸载 dump CDP 会话(须早于 context 关闭,同重发定时器)
             this.dumpPages.clear();
             this.activePage = null; // 清活动页引用(重发用它);run 结束后页面即将关闭
-            // 持久化 context 关闭即退浏览器进程;临时模式下额外关 browser。
-            // 停止(cancel)时 context 可能已被关过,故各自 try/catch,避免二次 close 抛错覆盖返回值。
-            if (context) {
-                try {
-                    await context.close();
-                } catch {
-                    /* 已关闭等异常忽略 */
+            if (this.launchedExternal) {
+                // 接管模式:**不关 context**——那是对方浏览器的默认 context,关它等于替用户关浏览器。
+                // 只断我们这侧的 CDP 连接,再把环境「归还」给 provider(AdsPower 侧即调其 stop 接口)。
+                if (browser) {
+                    try {
+                        await browser.close();
+                    } catch {
+                        /* 已断开等异常忽略 */
+                    }
                 }
-            }
-            if (browser) {
+                // stop() 必须调:漏掉会让对方平台一直认为该环境在运行,同一环境下次启动直接失败。
+                // 它是网络调用,失败不该覆盖回放结果,故独立 try/catch 只记日志。
                 try {
-                    await browser.close();
-                } catch {
-                    /* 已关闭等异常忽略 */
+                    await this.launchedExternal.stop();
+                } catch (err) {
+                    logError(`归还外部浏览器环境失败(不影响本次回放结果):${(err as Error).message}`);
                 }
-            }
-            if (context || browser) {
-                logInfo('浏览器已关闭。');
+                this.launchedExternal = null;
+                this.activeBrowser = null;
+                logInfo('已断开外部浏览器连接。');
+            } else {
+                // 持久化 context 关闭即退浏览器进程;临时模式下额外关 browser。
+                // 停止(cancel)时 context 可能已被关过,故各自 try/catch,避免二次 close 抛错覆盖返回值。
+                if (context) {
+                    try {
+                        await context.close();
+                    } catch {
+                        /* 已关闭等异常忽略 */
+                    }
+                }
+                if (browser) {
+                    try {
+                        await browser.close();
+                    } catch {
+                        /* 已关闭等异常忽略 */
+                    }
+                }
+                if (context || browser) {
+                    logInfo('浏览器已关闭。');
+                }
             }
         }
+    }
+
+    /**
+     * 接管一个外部浏览器(指纹浏览器 / 已开 CDP 端口的浏览器),返回可直接使用的 browser/context/page。
+     *
+     * 与自启路径的三处本质差异:
+     * ① **不建 context**:用对方已有的默认 context。故 `acceptDownloads` 这类「建 context 时才能传」的
+     *    选项在此模式下无从设置——下载捕获属于「能用就用」的范畴,不为它做兼容工程。
+     * ② **不注入自建反检测**:见 run() 里 addInitScript 的跳过分支。对方的指纹伪装是专业且持续更新的,
+     *    我们那套(navigator.plugins = [1,2,3,4,5] 之类)覆盖上去只会把高质量伪造改成低质量伪造。
+     * ③ **取页而非建页**:指纹浏览器启动后自带页面,且可能混着扩展页/后台页,故按 scheme 挑真正的网页。
+     */
+    private async connectExternalBrowser(
+        ext: ExternalBrowserConfig
+    ): Promise<{ browser: Browser; context: BrowserContext; page: Page }> {
+        const launched = await startExternalBrowser(ext);
+        // 先记住句柄:即使下面 connect 失败,拆机 finally 也能把环境归还回去(否则环境会一直挂着)
+        this.launchedExternal = launched;
+        const browser = await chromium.connectOverCDP(launched.wsEndpoint);
+        this.activeBrowser = browser;
+        // 接管的是对方已有的默认 context(connectOverCDP 下 contexts() 恒非空;兜底建一个防极端情况)
+        const context = browser.contexts()[0] ?? (await browser.newContext());
+        // 取页:优先真正的网页(http/https),避开 chrome-extension:// 等指纹浏览器自带的扩展/后台页;
+        // 没有网页则退而用第一个已有页(通常是 about:blank),仍没有才自己开一张。
+        const pages = context.pages();
+        const page =
+            pages.find((p) => /^https?:/i.test(p.url())) ?? pages[0] ?? (await context.newPage());
+        logInfo(
+            `已接管外部浏览器(${ext.provider}):${launched.wsEndpoint};` +
+                `现有页面 ${pages.length} 个,取用 [${page.url() || 'about:blank'}]`
+        );
+        return { browser, context, page };
     }
 
     /**

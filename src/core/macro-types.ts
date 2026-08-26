@@ -1015,8 +1015,33 @@ export interface RequestRulesConfig {
     maxResendHops?: number;
 }
 
-/** 浏览器会话/登录态复用配置(存于项目根 browser-config.json) */
+/**
+ * 外部浏览器(指纹浏览器 / 已开 CDP 端口的浏览器)接入配置。
+ * 存在的意义:把「回放用哪个浏览器」与「宏怎么执行」解耦——回放不再写死自启 Playwright 这一条路。
+ * 各字段按 provider 取用,不相关的字段留空即可(归一化保证都有值,不会 undefined)。
+ */
+export interface ExternalBrowserConfig {
+    /** 提供方注册名:manual(直连 CDP 端点)/ adspower(Local API);见 core/browser-providers/ */
+    provider: string;
+    /** manual 用:CDP 端点。ws://… 直接连;http://127.0.0.1:9222 则自动查 /json/version 取 ws 地址 */
+    endpoint: string;
+    /** adspower 用:Local API 基址。刻意写 IPv4 字面量——localhost 在某些机器先解析到 ::1 会连不上 */
+    apiBase: string;
+    /** adspower 用:环境编号(其 API 的 user_id) */
+    profileId: string;
+    /** 回放结束是否让 provider 关闭该环境(manual 恒为空操作,不受此开关影响) */
+    closeOnFinish: boolean;
+}
+
+/** 浏览器会话/登录态复用配置(存于 dataRoot/config/browser-config.json) */
 export interface BrowserConfig {
+    /**
+     * 回放浏览器来源:builtin=自启 Playwright(历史行为,缺省)/ external=接管外部浏览器。
+     * 选 external 时,下面 4 个 builtin 专属开关一律不生效(外部 profile 自带登录态与指纹)。
+     */
+    launchMode: 'builtin' | 'external';
+    /** external 模式的接入参数(launchMode=builtin 时忽略) */
+    external: ExternalBrowserConfig;
     /** 启用持久化回放 profile(Playwright launchPersistentContext) */
     persistProfile: boolean;
     /** profile 目录(默认 <projectRoot>/browser-profile) */
@@ -1104,6 +1129,11 @@ export interface SessionOptions {
     localStorage?: Record<string, Record<string, string>>;
     /** 真 → 优先用本机 Chrome/Edge 内核(反检测),失败回退捆绑 Chromium */
     preferSystemChrome?: boolean;
+    /**
+     * 有值 → **不自启浏览器**,改为接管外部浏览器(connectOverCDP)。此时内核回退链、自建反检测注入、
+     * 持久化目录、cookie/localStorage 注入一律不走——那些都是「自启」路径专属,对外部环境有害无益。
+     */
+    externalBrowser?: ExternalBrowserConfig;
     /** 有值且 enabled → 回放时按规则拦截改写命中的 POST body(与录制端共用同一份规则/函数) */
     requestRules?: RequestRulesConfig;
     /** 当前生效的回放行为档(超时/重试/延时/出错策略/翻页节奏);缺省则全部走历史写死值 */

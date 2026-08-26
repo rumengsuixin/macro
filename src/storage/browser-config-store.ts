@@ -1,10 +1,24 @@
 // 浏览器登录态复用配置存储:以 JSON 文件保存 / 加载 BrowserConfig。
 import fs from 'node:fs';
-import type { BrowserConfig } from '../core/macro-types';
+import type { BrowserConfig, ExternalBrowserConfig } from '../core/macro-types';
+import { ADSPOWER_DEFAULT_API_BASE } from '../core/browser-providers/adspower';
+
+/** 返回默认的外部浏览器配置(未启用时也存在,保证 UI 有初值可回填) */
+function defaultExternal(): ExternalBrowserConfig {
+    return {
+        provider: 'adspower',
+        endpoint: '',
+        apiBase: ADSPOWER_DEFAULT_API_BASE,
+        profileId: '',
+        closeOnFinish: true,
+    };
+}
 
 /** 返回默认配置(全部开关关闭,profile 目录取传入的默认目录) */
 function defaultConfig(defaultDir: string): BrowserConfig {
     return {
+        launchMode: 'builtin',
+        external: defaultExternal(),
         persistProfile: false,
         userDataDir: defaultDir,
         injectRecordingSession: false,
@@ -13,10 +27,24 @@ function defaultConfig(defaultDir: string): BrowserConfig {
     };
 }
 
+/** 逐字段归一 external 段:缺字段 / 类型不对一律回退默认,保证运行端拿到的全是合法值 */
+function normalizeExternal(raw: unknown, fallback: ExternalBrowserConfig): ExternalBrowserConfig {
+    const r = (raw ?? {}) as Partial<ExternalBrowserConfig>;
+    return {
+        provider:
+            typeof r.provider === 'string' && r.provider.trim() ? r.provider.trim() : fallback.provider,
+        endpoint: typeof r.endpoint === 'string' ? r.endpoint : fallback.endpoint,
+        apiBase: typeof r.apiBase === 'string' && r.apiBase.trim() ? r.apiBase.trim() : fallback.apiBase,
+        profileId: typeof r.profileId === 'string' ? r.profileId : fallback.profileId,
+        closeOnFinish:
+            typeof r.closeOnFinish === 'boolean' ? r.closeOnFinish : fallback.closeOnFinish,
+    };
+}
+
 /**
  * 加载浏览器配置;文件不存在或损坏时回退到默认值。
- * @param filePath   配置文件路径(项目根 browser-config.json)
- * @param defaultDir 默认 profile 目录(<projectRoot>/browser-profile)
+ * @param filePath   配置文件路径(dataRoot/config/browser-config.json)
+ * @param defaultDir 默认 profile 目录(<dataRoot>/browser-profile)
  */
 export function loadBrowserConfig(filePath: string, defaultDir: string): BrowserConfig {
     const fallback = defaultConfig(defaultDir);
@@ -27,6 +55,10 @@ export function loadBrowserConfig(filePath: string, defaultDir: string): Browser
         const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Partial<BrowserConfig>;
         // 合并:缺字段用默认补齐,类型不对时回退默认,保证后续逻辑拿到合法值
         return {
+            // 白名单归一:只有显式写 'external' 才走外部浏览器,其余(缺键/脏值/旧配置)一律 builtin。
+            // 取向是「脏值绝不意外接管外部浏览器」——宁可回退到历史行为,也不让用户以为在用指纹浏览器。
+            launchMode: raw.launchMode === 'external' ? 'external' : 'builtin',
+            external: normalizeExternal(raw.external, fallback.external),
             persistProfile: typeof raw.persistProfile === 'boolean' ? raw.persistProfile : fallback.persistProfile,
             userDataDir:
                 typeof raw.userDataDir === 'string' && raw.userDataDir.trim()
