@@ -141,6 +141,14 @@ const api = {
     /** 弹目录对话框选择 profile 目录,返回路径或 null(取消) */
     chooseUserDataDir: (): Promise<string | null> => ipcRenderer.invoke('choose-user-data-dir'),
 
+    /** 列出已注册的外部浏览器接入方式(驱动来源下拉) */
+    listBrowserProviders: (): Promise<Array<{ name: string; label: string }>> =>
+        ipcRenderer.invoke('list-browser-providers'),
+
+    /** 按当前配置试连一次外部浏览器(连上即断开,不跑宏) */
+    testExternalBrowser: (): Promise<{ ok: boolean; detail?: string; error?: string }> =>
+        ipcRenderer.invoke('test-external-browser'),
+
     // ===== 配置中心(可视化编辑运行时配置)=====
     /** 列出可编辑配置 + 各自是否已生成(驱动配置中心列表) */
     listConfigFiles: (): Promise<ConfigFileInfo[]> => ipcRenderer.invoke('list-config-files'),

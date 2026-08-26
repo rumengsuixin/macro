@@ -14,6 +14,8 @@ import { fieldsToColumnSpecs, collectExtractFields } from '../core/field-transfo
 import { setLogSink, logInfo, logError } from '../core/logger';
 import { saveMacro, loadMacro, saveMacroCaptures, loadMacroCaptures, listMacros } from '../storage/macro-store';
 import { loadBrowserConfig, saveBrowserConfig } from '../storage/browser-config-store';
+import { listBrowserProviders, startExternalBrowser } from '../core/browser-providers';
+import { chromium } from 'playwright';
 import { loadRequestRules } from '../storage/request-rules-store';
 import { sectionEnabled } from '../core/request-rewrite';
 import { loadReplayProfile, resolveActiveProfile, setActiveProfile } from '../storage/replay-profile-store';
@@ -989,6 +991,39 @@ function registerIpc(): void {
             return { ok: false, error: msg };
         }
     });
+
+    // 列出已注册的外部浏览器接入方式(渲染层据此渲染来源下拉;新增一家浏览器前端零改动)
+    ipcMain.handle('list-browser-providers', (): Array<{ name: string; label: string }> => {
+        return listBrowserProviders();
+    });
+
+    // 按当前配置试连一次外部浏览器:连上立刻断开,不跑宏。
+    // 价值在于「配错了当场知道」——否则用户要等一次回放失败才发现端口/环境编号不对。
+    ipcMain.handle(
+        'test-external-browser',
+        async (): Promise<{ ok: boolean; detail?: string; error?: string }> => {
+            const cfg = loadBrowserConfig(browserConfigPath, defaultProfileDir);
+            let launched: Awaited<ReturnType<typeof startExternalBrowser>> | null = null;
+            try {
+                launched = await startExternalBrowser(cfg.external);
+                const browser = await chromium.connectOverCDP(launched.wsEndpoint);
+                const pages = browser.contexts()[0]?.pages() ?? [];
+                const detail = `${cfg.external.provider},现有页面 ${pages.length} 个`;
+                await browser.close().catch(() => undefined);
+                logInfo(`外部浏览器试连成功:${detail}`);
+                return { ok: true, detail };
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                logError(`外部浏览器试连失败:${msg}`);
+                return { ok: false, error: msg };
+            } finally {
+                // 试连也要归还环境:否则 AdsPower 侧会一直认为该环境在运行,下次启动直接失败
+                if (launched) {
+                    await launched.stop().catch(() => undefined);
+                }
+            }
+        }
+    );
 
     // 选择 profile 目录(目录对话框),返回所选路径或 null(取消)
     ipcMain.handle('choose-user-data-dir', async (): Promise<string | null> => {

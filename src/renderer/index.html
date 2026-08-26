@@ -1301,6 +1301,77 @@
             pointer-events: none;
         }
 
+        /* ---------- 回放浏览器来源(内置 / 外部指纹浏览器) ---------- */
+        .bc-source {
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            padding-bottom: 9px;
+            border-bottom: 1px dashed var(--border);
+        }
+
+        /* 外部接入的参数区:只在选中「外部浏览器」时展开 */
+        .bc-external {
+            display: none;
+            flex-direction: column;
+            gap: 7px;
+            padding-left: 24px;
+        }
+
+        .bc-external.on {
+            display: flex;
+        }
+
+        .bc-field {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .bc-field label {
+            flex: 0 0 78px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .bc-field input,
+        .bc-field select {
+            flex: 1;
+            min-width: 0;
+        }
+
+        /* provider 无关的字段整行隐藏(如选 AdsPower 时不显示 CDP 端点) */
+        .bc-field.hidden {
+            display: none;
+        }
+
+        .bc-test-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .bc-test-row .hint {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .bc-test-row .hint.ok {
+            color: var(--ok, #3fb950);
+        }
+
+        .bc-test-row .hint.err {
+            color: var(--err, #f85149);
+        }
+
+        /* 选了外部浏览器时,内置专属的四个开关整体置灰(它们对外部环境无效甚至有害) */
+        .bc-builtin-only.disabled {
+            opacity: .45;
+            pointer-events: none;
+        }
+
         /* ---------- AI 行控件 ---------- */
         .ai-row {
             display: flex;
@@ -2665,6 +2736,43 @@
                     <div class="panel-title" id="browser-title">登录状态复用(需登录的网站才勾,高级)</div>
                     <div class="browser-body">
                         <div class="hint">只有需要登录的网站才用勾这里,普通网站可忽略。</div>
+                        <div class="bc-source">
+                            <label class="bc-check" title="由本程序自己启动浏览器回放(默认)">
+                                <input type="radio" name="bc-launch-mode" id="bc-mode-builtin" value="builtin" />
+                                <span>内置浏览器(默认,程序自己启动)</span>
+                            </label>
+                            <label class="bc-check" title="接管已经开着的外部浏览器(AdsPower 等指纹浏览器,或任何开了调试端口的浏览器)">
+                                <input type="radio" name="bc-launch-mode" id="bc-mode-external" value="external" />
+                                <span>外部浏览器(指纹浏览器,自带指纹/代理/登录态)</span>
+                            </label>
+                            <div class="bc-external" id="bc-external-box">
+                                <div class="bc-field">
+                                    <label for="bc-provider">接入方式</label>
+                                    <select id="bc-provider"></select>
+                                </div>
+                                <div class="bc-field" id="bc-row-apibase">
+                                    <label for="bc-apibase">本地接口</label>
+                                    <input type="text" id="bc-apibase" placeholder="http://127.0.0.1:50325" title="AdsPower 客户端「设置 → Local API」里显示的地址;建议写 127.0.0.1 而非 localhost" />
+                                </div>
+                                <div class="bc-field" id="bc-row-profile">
+                                    <label for="bc-profileid">环境编号</label>
+                                    <input type="text" id="bc-profileid" placeholder="AdsPower 里该环境的编号" />
+                                </div>
+                                <div class="bc-field" id="bc-row-endpoint">
+                                    <label for="bc-endpoint">调试端点</label>
+                                    <input type="text" id="bc-endpoint" placeholder="http://127.0.0.1:9222" title="浏览器以 --remote-debugging-port 启动后的地址" />
+                                </div>
+                                <label class="bc-check" title="回放跑完后让对方平台关掉这个环境;关掉此项则环境保持开启(手动填端点方式恒不关闭)">
+                                    <input type="checkbox" id="bc-close-finish" />
+                                    <span>回放结束后关闭该环境</span>
+                                </label>
+                                <div class="bc-test-row">
+                                    <button id="bc-test">🔌 测试连接</button>
+                                    <span class="hint" id="bc-test-result"></span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="bc-builtin-only" id="bc-builtin-box">
                         <label class="bc-check" title="用本机安装的 Chrome / Edge 浏览器内核回放,更不容易被网站识别为自动程序">
                             <input type="checkbox" id="bc-chrome" />
                             <span>优先用本机 Chrome/Edge 内核(反检测)</span>
@@ -2685,6 +2793,7 @@
                             <input type="checkbox" id="bc-localstorage" />
                             <span>回放前注入录制 localStorage(仅当前页 origin)</span>
                         </label>
+                        </div>
                     </div>
                 </div>
                 <div class="panel collapsible macro-lib-panel" id="macro-lib-panel">

@@ -121,8 +121,19 @@ interface HeldRequestEvent {
     isResend?: boolean;
 }
 
+/** 外部浏览器接入配置(与主进程 ExternalBrowserConfig 同构) */
+interface ExternalBrowserConfig {
+    provider: string;
+    endpoint: string;
+    apiBase: string;
+    profileId: string;
+    closeOnFinish: boolean;
+}
+
 /** 浏览器登录态复用配置(与主进程 BrowserConfig 同构) */
 interface BrowserConfig {
+    launchMode: 'builtin' | 'external';
+    external: ExternalBrowserConfig;
     persistProfile: boolean;
     userDataDir: string;
     injectRecordingSession: boolean;
@@ -225,6 +236,8 @@ interface ElectronAPI {
     getBrowserConfig(): Promise<BrowserConfig>;
     setBrowserConfig(patch: Partial<BrowserConfig>): Promise<BrowserConfig>;
     chooseUserDataDir(): Promise<string | null>;
+    listBrowserProviders(): Promise<Array<{ name: string; label: string }>>;
+    testExternalBrowser(): Promise<{ ok: boolean; detail?: string; error?: string }>;
     // ===== 配置中心 =====
     listConfigFiles(): Promise<ConfigFileInfo[]>;
     readBankIntegrateConfig(): Promise<BankIntegrateConfig>;
@@ -3908,13 +3921,54 @@ const bcLocalStorage = byId<HTMLInputElement>('bc-localstorage');
 const bcDir = byId<HTMLSpanElement>('bc-dir');
 const bcChooseBtn = byId<HTMLButtonElement>('bc-choose');
 const bcDirRow = bcChooseBtn.parentElement as HTMLDivElement;
+// 回放浏览器来源(内置 / 外部指纹浏览器)
+const bcModeBuiltin = byId<HTMLInputElement>('bc-mode-builtin');
+const bcModeExternal = byId<HTMLInputElement>('bc-mode-external');
+const bcExternalBox = byId<HTMLDivElement>('bc-external-box');
+const bcBuiltinBox = byId<HTMLDivElement>('bc-builtin-box');
+const bcProvider = byId<HTMLSelectElement>('bc-provider');
+const bcApiBase = byId<HTMLInputElement>('bc-apibase');
+const bcProfileId = byId<HTMLInputElement>('bc-profileid');
+const bcEndpoint = byId<HTMLInputElement>('bc-endpoint');
+const bcCloseFinish = byId<HTMLInputElement>('bc-close-finish');
+const bcTestBtn = byId<HTMLButtonElement>('bc-test');
+const bcTestResult = byId<HTMLSpanElement>('bc-test-result');
 
 browserTitle.addEventListener('click', () => {
     browserPanel.classList.toggle('collapsed');
 });
 
-/** 把配置回填到三个控件,并依持久化开关联动目录行可用性 */
+/** 各接入方式各自需要哪些字段行(其余整行隐藏,免让用户面对无关输入框) */
+const BC_PROVIDER_FIELDS: Record<string, string[]> = {
+    adspower: ['bc-row-apibase', 'bc-row-profile'],
+    manual: ['bc-row-endpoint'],
+};
+
+/** 按当前接入方式显示/隐藏参数行 */
+function applyProviderFields(provider: string): void {
+    const want = BC_PROVIDER_FIELDS[provider] ?? ['bc-row-endpoint'];
+    for (const id of ['bc-row-apibase', 'bc-row-profile', 'bc-row-endpoint']) {
+        document.getElementById(id)?.classList.toggle('hidden', !want.includes(id));
+    }
+    // 手动填端点方式下浏览器不是本程序启的,收尾恒不关闭,故该开关无意义
+    bcCloseFinish.disabled = provider === 'manual';
+}
+
+/** 把配置回填到全部控件,并依「来源」与「持久化」两个开关联动可用性 */
 function applyBrowserConfig(cfg: BrowserConfig): void {
+    const isExternal = cfg.launchMode === 'external';
+    bcModeBuiltin.checked = !isExternal;
+    bcModeExternal.checked = isExternal;
+    bcExternalBox.classList.toggle('on', isExternal);
+    // 选了外部浏览器时,内置专属的四个开关整体置灰:外部环境自带指纹与登录态,
+    // 再叠加本机内核偏好 / 持久化目录 / cookie 注入只会污染它(主进程侧也会跳过,这里是视觉对齐)
+    bcBuiltinBox.classList.toggle('disabled', isExternal);
+    bcProvider.value = cfg.external.provider;
+    applyProviderFields(cfg.external.provider);
+    bcApiBase.value = cfg.external.apiBase;
+    bcProfileId.value = cfg.external.profileId;
+    bcEndpoint.value = cfg.external.endpoint;
+    bcCloseFinish.checked = cfg.external.closeOnFinish;
     bcChrome.checked = cfg.useSystemChrome;
     bcPersist.checked = cfg.persistProfile;
     bcInject.checked = cfg.injectRecordingSession;
@@ -3923,6 +3977,19 @@ function applyBrowserConfig(cfg: BrowserConfig): void {
     bcDir.title = cfg.userDataDir;
     // 未开启持久化时,目录显示与选择按钮置灰
     bcDirRow.classList.toggle('disabled', !cfg.persistProfile);
+}
+
+/** 提交 external 段的局部改动(合并当前控件值,避免只传一个字段把其余覆盖成空) */
+async function saveExternal(patch: Partial<ExternalBrowserConfig>): Promise<void> {
+    const current: ExternalBrowserConfig = {
+        provider: bcProvider.value,
+        endpoint: bcEndpoint.value,
+        apiBase: bcApiBase.value,
+        profileId: bcProfileId.value,
+        closeOnFinish: bcCloseFinish.checked,
+    };
+    const cfg = await window.electronAPI.setBrowserConfig({ external: { ...current, ...patch } });
+    applyBrowserConfig(cfg);
 }
 
 /** 加载并回填浏览器登录态配置 */
@@ -3967,6 +4034,85 @@ bcChooseBtn.addEventListener('click', async () => {
     const cfg = await window.electronAPI.setBrowserConfig({ userDataDir: dir });
     applyBrowserConfig(cfg);
     logLocal('已设置浏览器 profile 目录:' + dir);
+});
+
+// ===== 回放浏览器来源(内置 / 外部指纹浏览器)=====
+/** 用接入方式列表填充下拉(由主进程从注册表读,新增一家浏览器无需改前端) */
+async function loadBrowserProviders(): Promise<void> {
+    try {
+        const list = await window.electronAPI.listBrowserProviders();
+        bcProvider.innerHTML = '';
+        for (const p of list) {
+            const opt = document.createElement('option');
+            opt.value = p.name;
+            opt.textContent = p.label;
+            bcProvider.appendChild(opt);
+        }
+    } catch (e) {
+        logLocal('加载外部浏览器接入方式失败:' + (e as Error).message, 'error');
+    }
+}
+
+/** 切换回放浏览器来源(下次回放生效) */
+async function setLaunchMode(mode: 'builtin' | 'external'): Promise<void> {
+    const cfg = await window.electronAPI.setBrowserConfig({ launchMode: mode });
+    applyBrowserConfig(cfg);
+    bcTestResult.textContent = '';
+    bcTestResult.className = 'hint';
+    logLocal(mode === 'external' ? '回放将接管外部浏览器(下次回放生效)。' : '回放将使用内置浏览器。');
+}
+
+bcModeBuiltin.addEventListener('change', () => {
+    if (bcModeBuiltin.checked) {
+        void setLaunchMode('builtin');
+    }
+});
+
+bcModeExternal.addEventListener('change', () => {
+    if (bcModeExternal.checked) {
+        void setLaunchMode('external');
+    }
+});
+
+bcProvider.addEventListener('change', () => {
+    void saveExternal({ provider: bcProvider.value });
+});
+
+// 文本框用 change(失焦/回车)而非 input:避免每敲一个字符写一次盘
+bcApiBase.addEventListener('change', () => {
+    void saveExternal({ apiBase: bcApiBase.value });
+});
+
+bcProfileId.addEventListener('change', () => {
+    void saveExternal({ profileId: bcProfileId.value });
+});
+
+bcEndpoint.addEventListener('change', () => {
+    void saveExternal({ endpoint: bcEndpoint.value });
+});
+
+bcCloseFinish.addEventListener('change', () => {
+    void saveExternal({ closeOnFinish: bcCloseFinish.checked });
+});
+
+bcTestBtn.addEventListener('click', async () => {
+    // 先落盘当前输入(用户可能改完没失焦就点测试),再让主进程按已存配置去连
+    await saveExternal({});
+    bcTestBtn.disabled = true;
+    bcTestResult.className = 'hint';
+    bcTestResult.textContent = '正在连接…';
+    try {
+        const r = await window.electronAPI.testExternalBrowser();
+        bcTestResult.className = r.ok ? 'hint ok' : 'hint err';
+        bcTestResult.textContent = r.ok ? '连接成功:' + r.detail : '连接失败:' + r.error;
+        bcTestResult.title = r.ok ? r.detail ?? '' : r.error ?? '';
+        logLocal(r.ok ? '外部浏览器连接成功:' + r.detail : '外部浏览器连接失败:' + r.error, r.ok ? 'info' : 'error');
+    } catch (e) {
+        bcTestResult.className = 'hint err';
+        bcTestResult.textContent = '连接失败:' + (e as Error).message;
+    } finally {
+        bcTestBtn.disabled = false;
+    }
 });
 
 // ===== AI 提取 =====
@@ -5417,6 +5563,7 @@ async function init(): Promise<void> {
     window.electronAPI.onRequestHeld((info) => onRequestHeld(info));
     window.electronAPI.onRequestHoldsCleared(() => clearHeldRequests());
     // 等关键配置加载完成再隐藏遮罩;任一失败也继续(保证遮罩一定会消失)
+    await loadBrowserProviders();
     await Promise.allSettled([loadAiProfiles(), loadBrowserConfig(), loadPlugins(), renderMacroLibrary(), loadConfigFiles()]);
     logLocal('就绪。输入网址后点击「打开网页」,再「开始录制」。');
     hideBootOverlay();
