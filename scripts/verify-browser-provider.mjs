@@ -24,7 +24,7 @@ const {
     startExternalBrowser,
 } = require('../dist/core/browser-providers/index.js');
 const { normalizeCdpEndpoint } = require('../dist/core/browser-providers/manual.js');
-const { resolveApiBase, ADSPOWER_DEFAULT_API_BASE } = require('../dist/core/browser-providers/adspower.js');
+const { resolveApiBase, discoverApiBaseFromFile, ADSPOWER_DEFAULT_API_BASE } = require('../dist/core/browser-providers/adspower.js');
 const { loadBrowserConfig } = require('../dist/storage/browser-config-store.js');
 
 let failed = false;
@@ -127,7 +127,18 @@ fakeCdp.close();
 
 console.log('');
 console.log('—— ⑥ adspower 本地 API ——');
-check(resolveApiBase('') === ADSPOWER_DEFAULT_API_BASE, '空 apiBase 回退默认(' + ADSPOWER_DEFAULT_API_BASE + ')');
+// 空 apiBase = 自动探测:本机装了 AdsPower 就读它的 local_api 文件,没装则回退文档默认端口。
+// 故断言写成「两种机器上都成立」的形式,而不是钉死某个端口。
+const autoBase = resolveApiBase('');
+const discovered = discoverApiBaseFromFile();
+check(/^http:\/\/127\.0\.0\.1:\d+$/.test(autoBase), '空 apiBase → 自动探测得到合法本地地址(' + autoBase + ')');
+check(
+    discovered ? autoBase === discovered : autoBase === ADSPOWER_DEFAULT_API_BASE,
+    discovered
+        ? '本机有 local_api 文件 → 用文件里的真实端口(' + discovered + '),而非猜默认端口'
+        : '本机无 local_api 文件 → 回退文档默认端口(' + ADSPOWER_DEFAULT_API_BASE + ')'
+);
+check(!discovered || discovered.indexOf('127.0.0.1') >= 0, '探测结果把主机换成 IPv4 字面量(官方域名解析结果不可控)');
 check(ADSPOWER_DEFAULT_API_BASE.indexOf('127.0.0.1') >= 0, '默认基址是 IPv4 字面量(localhost 可能先解析到 ::1)');
 check(resolveApiBase('http://x:1/') === 'http://x:1', 'apiBase 末尾斜杠被去掉');
 await expectThrow(
@@ -244,7 +255,8 @@ const partial = load({ external: { profileId: 'abc' } });
 check(partial.external.profileId === 'abc' && partial.external.provider === 'adspower', 'external 缺字段逐项回退默认');
 check(partial.external.closeOnFinish === true, 'closeOnFinish 缺省 true');
 check(load({ external: { closeOnFinish: '假' } }).external.closeOnFinish === true, '非布尔 closeOnFinish 回退 true');
-check(load({ external: { apiBase: '  ' } }).external.apiBase === ADSPOWER_DEFAULT_API_BASE, '空白 apiBase 回退默认');
+check(load({ external: { apiBase: '  ' } }).external.apiBase === '', '空白 apiBase 保留为空(留给运行时自动探测,不预填端口)');
+check(load({ external: {} }).external.apiBase === '', '默认 apiBase 为空 = 自动探测');
 check(load({ external: { apiKey: 'K' } }).external.apiKey === 'K', 'apiKey 可存可读');
 check(load({ external: {} }).external.apiKey === '', 'apiKey 缺省为空(未开安全验证的实例无需填)');
 check(load({ external: { apiKey: 123 } }).external.apiKey === '', '非字符串 apiKey 回退空');

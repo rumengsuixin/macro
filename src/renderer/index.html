@@ -2752,7 +2752,7 @@
                                 </div>
                                 <div class="bc-field" id="bc-row-apibase">
                                     <label for="bc-apibase">本地接口</label>
-                                    <input type="text" id="bc-apibase" placeholder="http://127.0.0.1:50325" title="AdsPower 客户端「设置 → Local API」里显示的地址;建议写 127.0.0.1 而非 localhost" />
+                                    <input type="text" id="bc-apibase" placeholder="留空 = 自动探测（推荐）" title="留空则自动读取 AdsPower 的 local_api 文件取得真实地址。端口每台机器不同，且邻近端口上可能跑着 AdsPower 的其它内部服务（看着像连上了、实则所有接口都拒绝），故推荐留空自动探测；确需手填时请以「设置 → Local API」显示为准，并写 127.0.0.1 而非 localhost" />
                                 </div>
                                 <div class="bc-field" id="bc-row-profile">
                                     <label for="bc-profileid">环境编号</label>

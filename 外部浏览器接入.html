@@ -268,15 +268,38 @@
 
 <ol class="steps">
     <li>启动 AdsPower 客户端<strong>并登录</strong>（本地 API 只在客户端运行时可用）。</li>
-    <li>在 AdsPower 里打开「设置 → Local API」，确认接口已开启，记下显示的地址与端口。</li>
+    <li>在 AdsPower 里打开「设置 → Local API」，确认接口已开启。<strong>地址可以不用记</strong>——下一步留空即可自动探测。</li>
     <li>在本程序侧栏展开「登录状态复用」面板，勾选<strong>外部浏览器</strong>。</li>
-    <li>接入方式选 <strong>AdsPower</strong>，填入上一步的地址（如 <code>http://127.0.0.1:50325</code>）与要使用的<strong>环境编号</strong>。<strong>若客户端开启了「安全验证」，还要填接口密钥</strong>——开启后所有调用都必须带它，不带一律被拒；没开就留空。</li>
+    <li>接入方式选 <strong>AdsPower</strong>。<strong>本地接口留空</strong>（推荐，自动探测），填入要使用的<strong>环境编号</strong>。<strong>若客户端开启了「安全验证」，还要填接口密钥</strong>——开启后所有调用都必须带它，不带一律被拒；没开就留空。</li>
     <li>点<strong>🔌 测试连接</strong>。成功会显示现有页面数；失败会给出具体原因。</li>
 </ol>
 
-<div class="box warn">
-    <p><strong>地址请写 <code>127.0.0.1</code> 而不是 <code>localhost</code>。</strong>部分机器上 <code>localhost</code> 会先解析到 IPv6 的 <code>::1</code>，而服务发布在 IPv4，结果就是「明明开着却连不上」。</p>
+<div class="box danger">
+    <p><strong>最容易踩的坑：端口填错，而且错得很像对的。</strong></p>
+    <p>接口端口<strong>不是固定的 50325</strong>，每台机器可能不同（实测某机器是 50400）。更麻烦的是：AdsPower 还会在<strong>邻近端口上跑其它内部服务</strong>，那些服务的根路径同样返回 AdsPower 风格的 JSON（带版本号），看起来完全像是连上了——但所有 <code>/api/...</code> 调用一律返回 <code>401 Forbidden</code>。只看「有没有响应」根本分辨不出来。</p>
+    <p><strong>所以本地接口那一栏请留空</strong>，程序会自动读取 AdsPower 的 <code>local_api</code> 文件取得真实地址。确实要手填时，以「设置 → Local API」显示的为准，并写 <code>127.0.0.1</code> 而非 <code>localhost</code>（部分机器上 <code>localhost</code> 先解析到 IPv6 的 <code>::1</code>，而服务在 IPv4）。</p>
 </div>
+
+<h3>怎么判断端口对不对</h3>
+
+<p>用浏览器或命令行访问 <code>&lt;地址&gt;/status</code>：</p>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>响应</th><th>含义</th></tr></thead>
+    <tbody>
+        <tr><td><code>{"code":0,"msg":"success"}</code></td><td class="ok">端口正确，接口正常</td></tr>
+        <tr><td><code>Not Found</code>（404）</td><td class="partial">端口正确，只是这个路径不对——官方也说 Not Found 即代表接口正常</td></tr>
+        <tr><td><code>Forbidden</code>（401，纯文本非 JSON）</td><td class="no"><strong>端口错了</strong>，这是 AdsPower 的其它内部服务</td></tr>
+        <tr><td>连不上</td><td class="no">客户端没启动，或端口确实不对</td></tr>
+    </tbody>
+</table>
+</div>
+
+<p>程序自带诊断工具，把上述判断都跑一遍：</p>
+
+<pre><code>node scripts/diagnose-adspower.mjs                      # 用配置里的地址
+node scripts/diagnose-adspower.mjs http://127.0.0.1:50400 环境编号</code></pre>
 
 <h3>方式二：手动填调试端点（通用）</h3>
 
@@ -357,7 +380,7 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
     "external": {
         "provider": "adspower",
         "endpoint": "",
-        "apiBase": "http://127.0.0.1:50325",
+        "apiBase": "",
         "profileId": "环境编号",
         "apiKey": "",
         "closeOnFinish": true
@@ -376,7 +399,7 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
         <tr><td><code>launchMode</code></td><td><code>builtin</code> / <code>external</code></td><td>缺省 <code>builtin</code>。<strong>只有精确写 <code>external</code> 才会接管外部浏览器</strong>——写错、写脏、旧配置缺这个键，一律回退内置，绝不会让人误以为在用指纹浏览器</td></tr>
         <tr><td><code>external.provider</code></td><td><code>adspower</code> / <code>manual</code></td><td>接入方式</td></tr>
         <tr><td><code>external.endpoint</code></td><td>字符串</td><td>仅 <code>manual</code> 用</td></tr>
-        <tr><td><code>external.apiBase</code></td><td>字符串</td><td>仅 <code>adspower</code> 用，缺省 <code>http://127.0.0.1:50325</code></td></tr>
+        <tr><td><code>external.apiBase</code></td><td>字符串</td><td>仅 <code>adspower</code> 用。<strong>缺省为空 = 自动探测</strong>（读 <code>local_api</code> 文件，读不到才回退 <code>http://127.0.0.1:50325</code>）。除非自动探测失败，否则不建议手填</td></tr>
         <tr><td><code>external.profileId</code></td><td>字符串</td><td>仅 <code>adspower</code> 用，即其接口的 <code>user_id</code></td></tr>
         <tr><td><code>external.apiKey</code></td><td>字符串</td><td>仅 <code>adspower</code> 用。<strong>仅当对方开启「安全验证」时必填</strong>，届时所有调用都需带 <code>Authorization: Bearer</code>；未开启则留空（留空时不发该头）</td></tr>
         <tr><td><code>external.closeOnFinish</code></td><td>布尔</td><td>缺省 <code>true</code>。关掉则回放结束后环境保持开启；<code>manual</code> 方式恒不关闭</td></tr>
@@ -393,8 +416,18 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
     <li>地址写了 <code>localhost</code> —— 改成 <code>127.0.0.1</code></li>
 </ul>
 
-<h3>提示「环境不存在」之类的接口报错</h3>
-<p>环境编号填错了。注意本地接口失败时 HTTP 状态仍是 200，真正的成败看响应里的错误码——程序已按此判定并把平台原文透出。</p>
+<h3>提示「Profile does not exist / 环境不存在」</h3>
+<p>环境编号填错了。注意 AdsPower 里有<strong>两个不同的标识</strong>，很容易混：</p>
+<div class="table-wrap">
+<table>
+    <thead><tr><th>标识</th><th>长什么样</th><th>本程序用哪个</th></tr></thead>
+    <tbody>
+        <tr><td>环境编号（user_id）</td><td>形如 <code>k1a2b3c</code> 的字符串</td><td class="ok">✅ 用这个</td></tr>
+        <tr><td>序号（No.）</td><td><code>1</code>、<code>2</code> 这样的数字</td><td class="no">❌ 填这个会报「环境不存在」</td></tr>
+    </tbody>
+</table>
+</div>
+<p>在 AdsPower 的环境列表里找环境编号那一列（可能需要在列设置里勾出来）。另注意：接口失败时 HTTP 状态仍是 200，真正的成败看响应里的错误码——程序已按此判定并把平台原文透出。</p>
 
 <h3>连续启动多个环境时报错</h3>
 <p>本地接口有限速。官方口径是按环境数分级（0–200 个环境每秒 2 次、200–5000 每秒 5 次、更多每秒 10 次，自 v2.8.2.1 起），<strong>另有一小部分接口固定每秒 1 次</strong>——官方把该名单以图片形式给出，无法确认启动/关闭接口是否在内。程序按最严的每秒 1 次做串行排队（间隔 1.1 秒）：慢一点总好过被拒。若仍报错，多半是别的程序也在调同一接口。</p>
@@ -419,7 +452,6 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
         <tr><td><code>cdp_mask</code></td><td>隐藏 CDP 检测，官方默认值就是开启（1）</td><td>当前靠默认值生效，未显式传参；若将来官方改默认值会失去这层保护</td></tr>
         <tr><td><code>launch_args</code></td><td>传浏览器启动参数（如禁图片、禁通知）</td><td>可提速、可减少干扰</td></tr>
         <tr><td><code>headless</code></td><td>由 AdsPower 侧无界面启动</td><td>可与本程序的无头开关联动</td></tr>
-        <tr><td><code>local_api</code> 文件</td><td>从本地文件读出真实接口地址，免用户手填端口</td><td>省掉「去设置里抄端口」这一步，也免填错</td></tr>
         <tr><td>V2 接口</td><td><code>POST /api/v2/browser-profile/start</code>，JSON 请求体</td><td>当前用 V1，功能已够；V2 为后续演进方向</td></tr>
     </tbody>
 </table>

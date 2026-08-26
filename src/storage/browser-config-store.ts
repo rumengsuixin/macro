@@ -1,14 +1,16 @@
 // 浏览器登录态复用配置存储:以 JSON 文件保存 / 加载 BrowserConfig。
 import fs from 'node:fs';
 import type { BrowserConfig, ExternalBrowserConfig } from '../core/macro-types';
-import { ADSPOWER_DEFAULT_API_BASE } from '../core/browser-providers/adspower';
 
 /** 返回默认的外部浏览器配置(未启用时也存在,保证 UI 有初值可回填) */
 function defaultExternal(): ExternalBrowserConfig {
     return {
         provider: 'adspower',
         endpoint: '',
-        apiBase: ADSPOWER_DEFAULT_API_BASE,
+        // 空串 = 自动探测:运行时先读 AdsPower 的 local_api 文件拿真实地址,再回退文档默认端口。
+        // 刻意不预填 50325——端口每台机器可能不同,而**邻近端口上可能跑着 AdsPower 的其它内部服务**:
+        // 那些服务根路径同样回 AdsPower 风格 JSON(看着像连上了),但所有 /api/... 一律 401,极难自查。
+        apiBase: '',
         profileId: '',
         apiKey: '',
         closeOnFinish: true,
@@ -35,7 +37,7 @@ function normalizeExternal(raw: unknown, fallback: ExternalBrowserConfig): Exter
         provider:
             typeof r.provider === 'string' && r.provider.trim() ? r.provider.trim() : fallback.provider,
         endpoint: typeof r.endpoint === 'string' ? r.endpoint : fallback.endpoint,
-        apiBase: typeof r.apiBase === 'string' && r.apiBase.trim() ? r.apiBase.trim() : fallback.apiBase,
+        apiBase: typeof r.apiBase === 'string' ? r.apiBase.trim() : fallback.apiBase,
         profileId: typeof r.profileId === 'string' ? r.profileId : fallback.profileId,
         apiKey: typeof r.apiKey === 'string' ? r.apiKey : fallback.apiKey,
         closeOnFinish:

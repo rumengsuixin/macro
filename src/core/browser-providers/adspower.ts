@@ -26,6 +26,9 @@
 import type { ExternalBrowserConfig } from '../macro-types';
 import type { BrowserProvider, LaunchedBrowser } from './types';
 import { registerBrowserProvider } from './index';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { logInfo } from '../logger';
 
 /** 单次请求超时(毫秒)。启动一个环境要拉起整个浏览器,给足时间 */
@@ -126,10 +129,61 @@ async function call<T>(apiBase: string, pathAndQuery: string, apiKey: string): P
     return body.data;
 }
 
+/**
+ * 官方 local_api 文件的候选路径(按平台)。AdsPower 把**当前实际的接口地址**写在这个文件里,
+ * 官方文档也明确建议「读 local_api 文件获取接口访问地址」。
+ *
+ * 为什么必须支持它:端口不是固定的 50325——实测某机器上真实端口是 50400,而 50325 之类的
+ * 邻近端口上可能跑着 AdsPower 的**其它内部服务**:那些服务根路径同样回 AdsPower 风格的 JSON
+ * (看起来像连上了),但所有 /api/... 一律 401 Forbidden。只看「有没有响应」根本分辨不出来,
+ * 照默认端口猜必然踩坑。
+ */
+function localApiFileCandidates(): string[] {
+    const home = os.homedir();
+    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const tail = path.join('adspower_global', 'cwd_global', 'source', 'local_api');
+    return [
+        path.join(appData, tail), // Windows
+        path.join(home, '.config', tail), // Linux(官方文档给出的路径)
+        path.join(home, 'Library', 'Application Support', tail), // macOS
+    ];
+}
+
+/**
+ * 从 local_api 文件读出接口地址;读不到返回空串(调用方回退默认端口)。
+ * 文件内容形如 `http://local.adspower.com:50400/`,取其端口、主机换成 IPv4 字面量
+ * (官方域名解析结果不可控,127.0.0.1 最稳)。
+ */
+export function discoverApiBaseFromFile(): string {
+    for (const file of localApiFileCandidates()) {
+        try {
+            if (!fs.existsSync(file)) {
+                continue;
+            }
+            const raw = fs.readFileSync(file, 'utf-8').trim();
+            const m = /^https?:\/\/([^:/]+)(?::(\d+))?/i.exec(raw);
+            if (!m) {
+                continue;
+            }
+            const port = m[2] || '80';
+            const base = `http://127.0.0.1:${port}`;
+            logInfo(`AdsPower:已从 local_api 文件探测到接口地址 ${base}(原文 ${raw},来源 ${file})`);
+            return base;
+        } catch {
+            /* 读不了就试下一个候选路径 */
+        }
+    }
+    return '';
+}
+
 /** 归一基址:空则用默认,并去掉末尾斜杠 */
 export function resolveApiBase(raw: string): string {
     const s = (raw || '').trim().replace(/\/+$/, '');
-    return s || ADSPOWER_DEFAULT_API_BASE;
+    if (s) {
+        return s; // 用户显式填了就听用户的
+    }
+    // 留空 = 自动探测:先读官方 local_api 文件(真实端口每台机器不同),再回退到文档默认端口
+    return discoverApiBaseFromFile() || ADSPOWER_DEFAULT_API_BASE;
 }
 
 const adsPowerProvider: BrowserProvider = {
