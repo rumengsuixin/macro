@@ -384,6 +384,10 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
 
 <p>接管外部浏览器时，<strong>主干能力必须可用</strong>，另有四项为特定业务攒出来的定制能力属于「能用就用」——不为它们做兼容工程。下表是 <code>verify-external-browser-replay.mjs</code> 的实测结论：</p>
 
+<div class="box">
+    <p><strong>验证到什么程度</strong>：下表来自自动化 E2E（自起一个带调试端口的 chromium 冒充外部浏览器）。<strong>另已在真实 AdsPower 上完成端到端实跑</strong>——真客户端启动环境、拿到调试端点、接管、跑完一个宏、归还环境，全链路通过（AdsPower v2.8.7.7 + Playwright 1.49，2026-08-26）。所以「内核版本兼容性」不再是悬着的风险。</p>
+</div>
+
 <div class="table-wrap">
 <table>
     <thead>
