@@ -7,7 +7,7 @@
 //   ⑤ manual 的 stop() 是空操作:浏览器不是我们启的,不该由我们关
 //   ⑥ adspower:URL 拼装(含 open_tabs=1 与 user_id 转义)、code!=0 解析、ws 缺失、closeOnFinish 开关、
 //      限速(两次调用间隔 ≥ 1s)、连不上时的中文提示
-//   ⑦ 接口密钥:填了才发 Authorization: Bearer,空/全空白不发头
+//   ⑦ 接口密钥:填了才发 Authorization: Bearer,空/全空白不发头;401/403 按「填没填密钥」给不同的下一步
 //   ⑧ 配置归一:launchMode 白名单(脏值一律回退 builtin)、旧配置零回归、external 逐字段回退
 // 用法:npm run build && node scripts/verify-browser-provider.mjs
 import { createRequire } from 'node:module';
@@ -141,6 +141,12 @@ let hits = [];
 let mockMode = 'ok';
 const mockApi = http.createServer((req, res) => {
     hits.push({ url: req.url, at: Date.now(), auth: req.headers['authorization'] });
+    if (mockMode === '401') {
+        // 模拟「开启了安全验证但没带对密钥」:AdsPower 此时回的是真 HTTP 401,不是 code!=0
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end('{"code":-1,"msg":"unauthorized"}');
+        return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     if (req.url.indexOf('/api/v1/browser/start') === 0) {
         if (mockMode === 'code') {
@@ -199,6 +205,12 @@ hits = [];
 const adsNoKey = await startExternalBrowser(adsCfg({ apiKey: '   ' }));
 await adsNoKey.stop();
 check(hits[0].auth === undefined, '未填密钥时不发该头(空 Bearer 可能被判非法,而非「没开验证就无所谓」)');
+
+mockMode = '401';
+await expectThrow(() => startExternalBrowser(adsCfg()), '已开启「安全验证」', '401 且未填密钥 → 指出要去取 API Key');
+await expectThrow(() => startExternalBrowser(adsCfg({ apiKey: 'WRONG-KEY' })), '密钥不正确或已失效', '401 且填了密钥 → 指出密钥本身有问题');
+await expectThrow(() => startExternalBrowser(adsCfg({ apiKey: '中文密钥' })), '含有非法字符', '密钥含非 ASCII → 提前拦下(否则 fetch 抛看不懂的 ByteString 错)');
+await expectThrow(() => startExternalBrowser(adsCfg()), 'HTTP 401', '错误里保留原始状态码便于对照');
 
 mockMode = 'code';
 await expectThrow(() => startExternalBrowser(adsCfg()), '环境不存在', 'code!=0 时把 msg 透出(HTTP 仍是 200,只判 code)');

@@ -99,6 +99,17 @@ async function call<T>(apiBase: string, pathAndQuery: string, apiKey: string): P
         throw new Error(describeConnError(apiBase, err));
     }
     if (!res.ok) {
+        // 401/403 是「安全验证已开启但没带对密钥」的明确信号,直接翻译成可操作的中文,
+        // 而不是甩一个 HTTP 状态码让用户自己猜(这类提示的价值全在「下一步做什么」)。
+        if (res.status === 401 || res.status === 403) {
+            throw new Error(
+                `AdsPower 拒绝了本次调用(HTTP ${res.status}):` +
+                    (apiKey
+                        ? '接口密钥不正确或已失效。请到 AdsPower 客户端重新复制 API Key 后填入「接口密钥」。'
+                        : '该客户端已开启「安全验证」,所有接口调用都必须带接口密钥。' +
+                          '请到 AdsPower 客户端取得 API Key,填入配置里的「接口密钥」一栏。')
+            );
+        }
         throw new Error(`AdsPower 本地 API 返回 HTTP ${res.status}(${url})。`);
     }
     let body: AdsPowerResp<T>;
@@ -129,6 +140,11 @@ const adsPowerProvider: BrowserProvider = {
         const apiBase = resolveApiBase(cfg.apiBase);
         const profileId = (cfg.profileId || '').trim();
         const apiKey = (cfg.apiKey || '').trim();
+        // HTTP 头只接受可打印 ASCII;密钥里混进中文/全角字符(多半是粘贴串了)会让 fetch 抛
+        // "Cannot convert argument to a ByteString" —— 那个错谁也看不懂,这里提前拦下换成人话。
+        if (apiKey && !/^[ -~]*$/.test(apiKey)) {
+            throw new Error('接口密钥含有非法字符(只允许英文、数字与常见符号)。请重新从 AdsPower 客户端复制 API Key。');
+        }
         if (!profileId) {
             throw new Error('未填写 AdsPower 环境编号(user_id)。请在「回放浏览器来源」里填入要使用的环境编号。');
         }
