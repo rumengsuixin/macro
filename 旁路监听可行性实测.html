@@ -186,7 +186,7 @@
 <strong>结论：可行，而且比预想的干净。</strong>关键在于放弃「寄生用户的标签页」这条窄路，改用
 <strong>工具自己的后台窗口</strong>；AdsPower 侧则用 <code>/browser/active</code> 只读接入已在运行的环境，<strong>完全不调
 <code>start</code> / <code>stop</code></strong>，因而不会启动、不会关闭、不会打断用户。
-现有代码需要改的地方只有两处，其中一处是<strong>一行</strong>。<br>
+落地时<strong>现有回放路径可以一行不改</strong>，新增全部集中在新 provider 与新的监听入口里。<br>
 <span class="muted">全部关键结论已在真实 AdsPower 环境（内核 Chrome/150.0.7871.47）上验证通过，包括指纹 15/15 项一致。</span>
 </p>
 
@@ -266,8 +266,9 @@
 </tr>
 <tr>
     <td class="ok"><strong>现有 <code>connectOverCDP</code> 会污染用户页面的焦点感知；<code>noDefaults:true</code> 能消除</strong></td>
-    <td>A/B 对照：A 组 <code>hasFocus</code> false→<strong>true</strong>（污染）／B 组 false→false（干净）</td>
-    <td><code>verify-nodefaults</code></td>
+    <td>A/B 对照：A 组 <code>hasFocus</code> false→<strong>true</strong>（污染）／B 组 false→false（干净）。<br>
+        <strong>但它同时关掉 <code>acceptDownloads</code></strong>：现有 external E2E 的下载捕获由「可用」倒退为「不可用」（downloads 1→0），见 §5 改动 A</td>
+    <td><code>verify-nodefaults</code><br><code>verify-external-browser-replay</code></td>
 </tr>
 <tr>
     <td class="ok"><strong>以上在真实 AdsPower 上同样成立</strong>（内核 Chrome/150.0.7871.47）</td>
@@ -463,15 +464,40 @@ with existing browser state.</strong>”
 
 <h2>五、落地改动清单</h2>
 
-<h3>改动 A：接管时不污染用户浏览器 <span class="tag ev">一行</span></h3>
-<p><code>src/core/macro-runner.ts:865</code></p>
-<pre><code>- const browser = await chromium.connectOverCDP(launched.wsEndpoint);
-+ // noDefaults:接管的是用户在用的浏览器,不能施加 Playwright 的默认覆盖
-+ // (焦点模拟会让页面永远自以为有焦点;media emulation 会改配色/动效媒体查询结果)。
-+ const browser = await chromium.connectOverCDP(launched.wsEndpoint, { noDefaults: true });</code></pre>
-<p class="muted">
-这条独立于新功能，<strong>对现有 external 回放也是纯修复</strong>：目前每次接管都在改变用户页面的焦点感知。
-</p>
+<h3>改动 A：监听连接专用 <code>noDefaults</code> <span class="tag un">有代价，勿无条件套用</span></h3>
+<p><code>src/core/macro-runner.ts:862</code></p>
+<pre><code>const browser = await chromium.connectOverCDP(launched.wsEndpoint, { noDefaults: true });</code></pre>
+
+<div class="box err">
+<p><strong>更正一处此前的错误判断。</strong>本文早先版本称这条「对现有 external 回放也是纯修复」——<strong>这是错的</strong>，
+实测推翻：把它加到现有回放路径后，<code>verify-external-browser-replay</code> 主干 7 项断言仍全绿，
+但能力矩阵里<strong>下载捕获由「可用」倒退为「不可用」</strong>（<code>downloads/</code> 文件数 1 → 0）。</p>
+<p>根因是 <code>noDefaults</code> 的第一条语义就是把 <code>acceptDownloads</code> 交还给浏览器自己
+（<code>coreBundle.js:42322</code>：<code>acceptDownloads: "internal-browser-default"</code>），
+而 <code>download-manager.ts:18</code> 的 <code>context.on('download')</code> 依赖 Playwright 强制的那个开关。
+<span class="muted">附带澄清：<code>macro-runner.ts:850</code> 注释称接管模式下「acceptDownloads 无从设置」其实过于悲观——
+Playwright 对默认 context 的强制覆盖让下载捕获白捡地能用，加上 noDefaults 才真的没了。</span></p>
+</div>
+
+<div class="box warn">
+<p><strong>方向本身也要分场景，不能一刀切：</strong></p>
+<ul>
+<li><strong>回放模式</strong>——工具接管浏览器干活、用户并不在看，焦点模拟反而<strong>有益</strong>
+    （页面不会因在后台而降低定时器频率、暂停 rAF、不触发懒加载），而下载捕获是 <code>list-action</code> 点按钮下载的核心能力。
+    <strong>不该加 <code>noDefaults</code>。</strong>
+    <span class="muted">（「焦点模拟对回放有益」是基于 Chrome 后台页降级这一公开行为的推断，未针对本项目实测。）</span></li>
+<li><strong>监听模式</strong>——用户正在用同一个浏览器，焦点模拟会污染用户页面的感知。<strong>必须加。</strong>
+    代价是工具窗口用不了 Playwright 的下载捕获；若监听场景需要下载，得改走 CDP
+    <code>Browser.setDownloadBehavior</code> + 自行监听 <code>downloadWillBegin</code>。</li>
+</ul>
+</div>
+
+<div class="box warn">
+<p><strong>一个未验证的隐患：</strong><code>noDefaults</code> 是 <strong>browser 级</strong>参数（<code>connectOverCDP</code> 时传一次），
+但 <code>Emulation.setFocusEmulationEnabled</code> 是<strong>对 target 生效</strong>的 CDP 命令。
+若监听连接（带 <code>noDefaults</code>）与回放连接（不带）同时连同一个浏览器，后者仍会对它接管的页发该命令——
+两个连接是否互相污染，<strong>尚未实测</strong>。同机同时跑监听与回放时才会碰到。</p>
+</div>
 
 <h3>改动 B：新增 <code>adspower-attach</code> 提供方</h3>
 <p>
@@ -488,7 +514,43 @@ with existing browser state.</strong>”
 <pre><code>const page = pages.find((p) =&gt; /^https?:/i.test(p.url())) ?? pages[0] ?? (await context.newPage());</code></pre>
 <p>
 监听场景下应改为：先用裸 CDP <code>createTarget({newWindow:true, background:true})</code> 开窗，
-再从 <code>context.pages()</code> 认领对应的 Page（实测可行）。这是一个按模式分叉的取页策略，不影响现有回放路径。
+再从 <code>context.pages()</code> 认领对应的 Page（实测可行）。
+</p>
+<div class="box ok">
+<p><strong>必须按模式分叉，而不是原地改这几行。</strong>这里是现有 external 回放已验证过的主路径，
+监听走新分支、回放那几行<strong>逐字节不动</strong>，才能保证零回归。
+项目里已有同样的先例（<code>paginationAppend</code>、<code>launchMode</code> 都是这么加进来的）。</p>
+</div>
+
+<h3>改动量与回归风险分级（已实测）</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>改动</th><th>规模</th><th>回归风险</th><th>依据</th></tr></thead>
+<tbody>
+<tr>
+    <td>B. 新增 <code>adspower-attach</code> provider</td>
+    <td>新文件 + 1 行 <code>import</code></td>
+    <td class="ok">几乎为零</td>
+    <td>注册表是纯加法；未知 provider 抛中文错误而非静默回退；现有 <code>adspower</code> / <code>manual</code> 一行不动</td>
+</tr>
+<tr>
+    <td>C. 取页改「开自己的窗口」</td>
+    <td>约 10 行，新分支</td>
+    <td class="partial">中 —— 但可完全隔离</td>
+    <td>触及现有 external 回放主路径；按模式分叉即可让回放路径逐字节不变</td>
+</tr>
+<tr>
+    <td>A. <code>noDefaults</code></td>
+    <td>1 行</td>
+    <td class="no">中 —— 有明确代价</td>
+    <td>实测牺牲下载捕获；且对回放场景方向相反。<strong>只能用在监听连接上</strong></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>
+结论：把 A 限定在监听路径之后，<strong>现有回放路径可以一行不改</strong>，
+总改动量反而比原设想更小 —— 全部新增集中在新 provider 与新的监听入口里。
 </p>
 
 <h2>六、尚未验证的部分</h2>
