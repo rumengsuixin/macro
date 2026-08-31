@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>旁路监听可行性实测（用户无感前提下的额外监听）</title>
+<style>
+    :root {
+        --bg: #ffffff;
+        --surface: #f7f8fa;
+        --surface-2: #eef0f4;
+        --text: #1a1d21;
+        --text-soft: #3d4450;
+        --muted: #6b7280;
+        --border: #d8dce3;
+        --accent: #2563eb;
+        --ok: #157f3d;
+        --warn: #a15c00;
+        --err: #b42318;
+        --code-bg: #f2f4f7;
+    }
+
+    :root:not([data-theme="light"]) { color-scheme: light; }
+
+    @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+            --bg: #14171c;
+            --surface: #1b1f26;
+            --surface-2: #232830;
+            --text: #e8eaed;
+            --text-soft: #c3c8d1;
+            --muted: #949cab;
+            --border: #333a45;
+            --accent: #6ea8fe;
+            --ok: #4ec97a;
+            --warn: #e0a33a;
+            --err: #f27a70;
+            --code-bg: #21262e;
+            color-scheme: dark;
+        }
+    }
+
+    :root[data-theme="dark"] {
+        --bg: #14171c;
+        --surface: #1b1f26;
+        --surface-2: #232830;
+        --text: #e8eaed;
+        --text-soft: #c3c8d1;
+        --muted: #949cab;
+        --border: #333a45;
+        --accent: #6ea8fe;
+        --ok: #4ec97a;
+        --warn: #e0a33a;
+        --err: #f27a70;
+        --code-bg: #21262e;
+        color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+        margin: 0;
+        padding: 32px 20px 64px;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.75 "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+    }
+
+    main { max-width: 980px; margin: 0 auto; }
+
+    h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: .3px; }
+    .sub { color: var(--muted); margin: 0 0 28px; font-size: 14px; }
+
+    h2 {
+        font-size: 19px;
+        margin: 36px 0 12px;
+        padding-bottom: 7px;
+        border-bottom: 2px solid var(--border);
+    }
+
+    h3 { font-size: 16px; margin: 24px 0 8px; color: var(--text-soft); }
+
+    p, li { color: var(--text-soft); }
+
+    code {
+        background: var(--code-bg);
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: 13px;
+        color: var(--text);
+    }
+
+    pre {
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px 14px;
+        overflow-x: auto;
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    pre code { background: none; padding: 0; }
+
+    .table-wrap { overflow-x: auto; margin: 14px 0; }
+
+    table {
+        border-collapse: collapse;
+        width: 100%;
+        min-width: 560px;
+        font-size: 14px;
+    }
+
+    th, td {
+        border: 1px solid var(--border);
+        padding: 8px 11px;
+        text-align: left;
+        vertical-align: top;
+    }
+
+    th {
+        background: var(--surface-2);
+        font-weight: 600;
+        color: var(--text);
+        white-space: nowrap;
+    }
+
+    tbody tr:nth-child(even) { background: var(--surface); }
+
+    .ok { color: var(--ok); font-weight: 600; }
+    .no { color: var(--err); font-weight: 600; }
+    .partial { color: var(--warn); font-weight: 600; }
+
+    .box {
+        border: 1px solid var(--border);
+        border-left: 4px solid var(--accent);
+        background: var(--surface);
+        border-radius: 6px;
+        padding: 12px 16px;
+        margin: 16px 0;
+    }
+
+    .box.warn { border-left-color: var(--warn); }
+    .box.err { border-left-color: var(--err); }
+    .box.ok { border-left-color: var(--ok); }
+    .box p:first-child { margin-top: 0; }
+    .box p:last-child { margin-bottom: 0; }
+
+    .lede {
+        font-size: 16px;
+        background: var(--surface-2);
+        border-radius: 8px;
+        padding: 16px 20px;
+        margin: 0 0 24px;
+    }
+
+    .tag {
+        display: inline-block;
+        font-size: 12px;
+        padding: 1px 7px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+        color: var(--muted);
+        white-space: nowrap;
+    }
+
+    .tag.ev { border-color: var(--ok); color: var(--ok); }
+    .tag.no { border-color: var(--err); color: var(--err); }
+    .tag.un { border-color: var(--warn); color: var(--warn); }
+
+    ul, ol { padding-left: 22px; }
+    li { margin: 4px 0; }
+    .muted { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>旁路监听可行性实测</h1>
+<p class="sub">在「用户完全无感」前提下，额外监听一个页面的数据变化 · 全部结论均有实测脚本支撑 · 2026-08-31</p>
+
+<p class="lede">
+<strong>结论：可行，而且比预想的干净。</strong>关键在于放弃「寄生用户的标签页」这条窄路，改用
+<strong>工具自己的后台窗口</strong>；AdsPower 侧则用 <code>/browser/active</code> 只读接入已在运行的环境，<strong>完全不调
+<code>start</code> / <code>stop</code></strong>，因而不会启动、不会关闭、不会打断用户。
+现有代码需要改的地方只有两处，其中一处是<strong>一行</strong>。
+</p>
+
+<h2>一、先纠正两个我自己的错误</h2>
+
+<p>这两条如果不纠正，整个方案会建立在假地基上。</p>
+
+<h3>错误一：把「有感」当成一个维度</h3>
+<p>
+「用户无感」的真实含义是<strong>不干扰用户正在做的事</strong>，而不是「工具必须完全隐形」。
+把两者混为一谈，会导致「开一个属于工具的窗口」也被判违规，于是被迫走「在用户页面里注入 fetch 借壳重放」
+那条又脏又险的路。区分开之后：
+</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>类型</th><th>例子</th><th>可接受性</th></tr></thead>
+<tbody>
+<tr><td>干扰型有感</td><td>用户正看的页被翻走、焦点被抢、账号被风控</td><td class="no">不可接受</td></tr>
+<tr><td>明示型有感</td><td>工具自己开了个后台窗口在跑</td><td class="ok">完全可接受，甚至有利于可观测</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>错误二：默认「用户会路过目标页」</h3>
+<p>
+被监听页<strong>很可能从未被用户打开</strong>。纯被动监听在这种情况下永远停在「等待样本」，一条数据也拿不到。
+这就是主动 / 被动的真正分界：<strong>被监听页的存在由谁负责</strong>。
+</p>
+
+<h2>二、实测结论</h2>
+
+<p class="muted">
+证据级别：<span class="tag ev">实测</span> 本机跑通并带阴性对照 ·
+<span class="tag no">证伪</span> 实测推翻了原先的假设 ·
+<span class="tag un">待验</span> 尚未实测，不可采信
+</p>
+
+<h3>2.1 已实测确证</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>结论</th><th>证据</th><th>脚本</th></tr></thead>
+<tbody>
+<tr>
+    <td>CDP 支持多客户端：Playwright 接管的同时，裸 WebSocket 可另连同一 browser 端点独立工作</td>
+    <td>真实 Chrome 151 下并存，双方各自正常</td>
+    <td><code>verify-passive-topology3</code></td>
+</tr>
+<tr>
+    <td><strong>工具的独立后台窗口不抢用户焦点</strong>：<code>Target.createTarget({newWindow:true, background:true})</code></td>
+    <td>系统前台窗口标题不变 · 用户页无 <code>blur</code> 事件 · <code>visibilityState</code> 无变更</td>
+    <td><code>verify-focus-real</code></td>
+</tr>
+<tr>
+    <td>在该后台窗口里导航 / 点击翻页 / 提取，用户页<strong>零变化</strong></td>
+    <td>翻 3 页采 9 行；用户页滚动位置 1500 不变、焦点元素不变、输入框内容不变、DOM 不变</td>
+    <td><code>verify-passive-topology3</code></td>
+</tr>
+<tr>
+    <td>后台窗口的 fetch 不被节流，且带共享 cookie</td>
+    <td>耗时 2ms；请求头含 <code>sid=abc123</code></td>
+    <td><code>verify-passive-topology</code></td>
+</tr>
+<tr>
+    <td>裸 CDP 开的窗口，<strong>Playwright 侧能认领成 Page 并完整操作</strong></td>
+    <td>读 title、<code>$$eval</code> 提取、<code>click</code> 翻页均正常</td>
+    <td><code>verify-passive-topology3</code></td>
+</tr>
+<tr>
+    <td><code>Page.createIsolatedWorld</code> 里的 fetch 带 cookie，且<strong>绕开页面对 <code>window.fetch</code> 的 hook</strong></td>
+    <td>页面 hook 计数 0 → 0，但请求确实发出且带 cookie</td>
+    <td><code>verify-passive-topology</code></td>
+</tr>
+<tr>
+    <td>工具窗口被关闭时监听侧可感知</td>
+    <td>收到 <code>Target.targetDestroyed</code></td>
+    <td><code>verify-passive-topology3</code></td>
+</tr>
+<tr>
+    <td class="ok"><strong>现有 <code>connectOverCDP</code> 会污染用户页面的焦点感知；<code>noDefaults:true</code> 能消除</strong></td>
+    <td>A/B 对照：A 组 <code>hasFocus</code> false→<strong>true</strong>（污染）／B 组 false→false（干净）</td>
+    <td><code>verify-nodefaults</code></td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h3>2.2 被实测证伪的假设</h3>
+<div class="box err">
+<p><strong>① 用 Playwright <code>launch</code> 的 Chromium 冒充指纹浏览器 —— 不等价。</strong></p>
+<p>
+<code>Target.createTarget({newWindow:false})</code> 直接报
+<code>"Failed to open new tab - no browser is open"</code>：Playwright 启动的实例没有标准 browser window 对象。
+AdsPower 启动的是带窗口的真实 Chromium，两者在窗口层面行为不同。
+<strong>所有窗口相关的验证必须用系统真实 Chrome 做。</strong>
+</p>
+</div>
+<div class="box err">
+<p><strong>② <code>document.hasFocus()</code> 在 Playwright 接管下完全失灵。</strong></p>
+<p>
+阴性对照显示：连 <code>bringToFront()</code>、<code>Target.activateTarget()</code>、甚至页面内 <code>blur()</code>
+都测不出任何变化。根因已在源码中确证（见下）。
+<strong>据此得出的第一轮「未抢焦点」结论全部作废</strong>，改用 Win32 <code>GetForegroundWindow</code> 重测才拿到可信数据。
+</p>
+</div>
+
+<h3>2.3 源码层面的确证：Playwright 对用户浏览器做了什么</h3>
+<p>
+<code>node_modules/playwright-core/lib/coreBundle.js:37045</code>：
+</p>
+<pre><code>const skipDefaultOverrides = browser.options.noDefaults
+    &amp;&amp; context === browser._defaultContext;
+if (this._isMainFrame() &amp;&amp; !skipDefaultOverrides)
+    promises.push(this._client.send("Emulation.setFocusEmulationEnabled", { enabled: true }));</code></pre>
+<p>官方类型文档（<code>types.d.ts:23413</code>）对 <code>noDefaults</code> 的说明原文：</p>
+<blockquote class="box">
+<p>
+“…focus emulation is not enabled, and media emulation options (colorScheme, reducedMotion, forcedColors, contrast)
+are not applied. <strong>Useful when attaching to a user's daily-driver browser where these overrides would interfere
+with existing browser state.</strong>”
+</p>
+</blockquote>
+<p>
+即：Playwright 官方明确承认默认接管会干扰用户浏览器的既有状态，并为「接管用户日常浏览器」这一场景提供了开关。
+<strong>本项目现有的 external 接管路径没有传这个参数</strong>，因此每次接管都在改变用户页面的焦点感知与配色/动效媒体查询结果。
+</p>
+
+<h2>三、三种拓扑与选择依据</h2>
+
+<p>选哪个，取决于一个前置问题：<strong>被监听的账号，与用户此刻正在用的，是不是同一个环境？</strong></p>
+
+<div class="table-wrap">
+<table>
+<thead>
+<tr><th>拓扑</th><th>做法</th><th>适用条件</th><th>隔离度</th><th>代价</th></tr>
+</thead>
+<tbody>
+<tr>
+    <td><strong>一：独立环境</strong></td>
+    <td>另起一个 AdsPower 环境（不同 <code>user_id</code>）</td>
+    <td>被监听账号 ≠ 用户在用的账号</td>
+    <td class="ok">物理隔离，零共存问题</td>
+    <td>多一个浏览器窗口（明示型）</td>
+</tr>
+<tr>
+    <td><strong>二：同环境 + 工具自己的后台窗口</strong> <span class="tag ev">推荐</span></td>
+    <td><code>createTarget({newWindow:true, background:true})</code>，再由 Playwright 认领操作</td>
+    <td>必须用用户当前账号的登录态</td>
+    <td class="partial">共享 cookie jar 与指纹</td>
+    <td>标签栏/任务栏多一个窗口；共享会话的连带风险</td>
+</tr>
+<tr>
+    <td><strong>三：寄生用户的标签页</strong></td>
+    <td>在用户页里注入 fetch「借壳重放」</td>
+    <td>被监听页恰好就是用户正看的页</td>
+    <td class="no">最低</td>
+    <td>服务端可见多余请求；页面 JS 环境被侵入</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<div class="box ok">
+<p><strong>拓扑二是主线。</strong>一旦工具拥有自己的窗口，前面所有限制都解除了 ——
+不必等用户路过、不必学请求模板、不必借壳重放、不必隔离世界；直接在自己的页面里正常导航、翻页、提取，
+就是一次普通的宏回放。实测已证明这对用户页面是零影响的。</p>
+</div>
+
+<div class="box warn">
+<p><strong>对指纹浏览器用户的特别提醒：</strong>「把 cookie 导出到外部进程重放」在这个场景是<strong>禁忌而非权衡</strong>。
+指纹浏览器的全部价值是一套自洽的 TLS / UA / Canvas 指纹；用 Node 或另一个 Chromium 带同一份 cookie 去请求，
+等于用另一台设备访问同一账号，正是关联检测最擅长抓的模式。宁可破坏视觉隐形（开窗口），不可破坏指纹一致。</p>
+</div>
+
+<h2>四、AdsPower 侧：只接入，不启动</h2>
+
+<p>
+原先担心的最大风险是「同一个 <code>user_id</code> 重复调 <code>start</code> 会不会踹掉用户的浏览器」。
+查官方文档后发现<strong>这个风险根本不需要面对</strong> —— 有一对只读查询端点：
+</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>端点</th><th>作用</th><th>关键返回</th></tr></thead>
+<tbody>
+<tr>
+    <td><code>GET /api/v1/browser/local-active</code></td>
+    <td>列出本机<strong>所有已打开</strong>的环境</td>
+    <td><code>data.list[]</code>：<code>user_id</code> · <code>ws.puppeteer</code> · <code>debug_port</code></td>
+</tr>
+<tr>
+    <td><code>GET /api/v1/browser/active?user_id=X</code></td>
+    <td>查单个环境状态</td>
+    <td><code>status: "Active"/"Inactive"</code>，Active 时同样返回 <code>ws.puppeteer</code></td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<div class="box ok">
+<p><strong>这意味着完整链路可以做到全程只读：</strong></p>
+<ol>
+<li><code>local-active</code> 发现用户当前开着哪些环境，连同 CDP 端点一并拿到</li>
+<li>直接连那个端点（<strong>不调 <code>start</code></strong>，所以不会启动任何东西）</li>
+<li>开工具自己的后台窗口干活</li>
+<li>结束时只关自己的窗口，<strong>不调 <code>stop</code></strong>（不是我们启的，不该我们关）</li>
+</ol>
+<p>环境未运行时不偷偷启动，而是明确提示用户 —— 或在用户显式同意后才走 <code>start</code>（那才是「启动环境」语义）。</p>
+</div>
+
+<h2>五、落地改动清单</h2>
+
+<h3>改动 A：接管时不污染用户浏览器 <span class="tag ev">一行</span></h3>
+<p><code>src/core/macro-runner.ts:865</code></p>
+<pre><code>- const browser = await chromium.connectOverCDP(launched.wsEndpoint);
++ // noDefaults:接管的是用户在用的浏览器,不能施加 Playwright 的默认覆盖
++ // (焦点模拟会让页面永远自以为有焦点;media emulation 会改配色/动效媒体查询结果)。
++ const browser = await chromium.connectOverCDP(launched.wsEndpoint, { noDefaults: true });</code></pre>
+<p class="muted">
+这条独立于新功能，<strong>对现有 external 回放也是纯修复</strong>：目前每次接管都在改变用户页面的焦点感知。
+</p>
+
+<h3>改动 B：新增 <code>adspower-attach</code> 提供方</h3>
+<p>
+沿用现有 <code>BrowserProvider</code> 抽象（<code>src/core/browser-providers/types.ts</code>），新增一个实现：
+</p>
+<ul>
+<li><code>start()</code> 实际不启动 —— 调 <code>/browser/active</code> 拿已运行环境的 <code>ws.puppeteer</code>；<code>Inactive</code> 时抛可读中文错误引导用户先打开</li>
+<li><code>stop()</code> 是<strong>空操作</strong> —— 语义同 <code>manual</code>：不是我们启的，不该我们关</li>
+<li>注册表加一行 <code>import</code> 即上架，与现有 <code>adspower</code> / <code>manual</code> 并存</li>
+</ul>
+
+<h3>改动 C：取页改为「开自己的窗口」</h3>
+<p><code>src/core/macro-runner.ts:867</code> 现在取的是<strong>用户正在浏览的那个标签页</strong>：</p>
+<pre><code>const page = pages.find((p) =&gt; /^https?:/i.test(p.url())) ?? pages[0] ?? (await context.newPage());</code></pre>
+<p>
+监听场景下应改为：先用裸 CDP <code>createTarget({newWindow:true, background:true})</code> 开窗，
+再从 <code>context.pages()</code> 认领对应的 Page（实测可行）。这是一个按模式分叉的取页策略，不影响现有回放路径。
+</p>
+
+<h2>六、尚未验证的部分</h2>
+
+<div class="box warn">
+<p><strong>必须由你配合才能验证的（AdsPower 客户端当前未运行）：</strong></p>
+<ul>
+<li><code>local-active</code> / <code>active</code> 的<strong>真实响应结构</strong>是否与文档一致 —— 已备好只读探测脚本
+    <code>scripts/probe-adspower-attach.mjs</code>，<strong>不启动、不关闭任何环境，不加载登录态</strong></li>
+<li>AdsPower 的定制内核对 <code>Target.createTarget({newWindow:true})</code> 的行为是否与标准 Chrome 一致
+    （指纹浏览器可能改过窗口管理）</li>
+<li>AdsPower 环境里开的新窗口，其<strong>指纹是否与主窗口一致</strong>（同 profile 理论上一致，但需实证）</li>
+</ul>
+<p class="muted">验证方式：在 AdsPower 客户端手动打开一个环境，然后 <code>node scripts/probe-adspower-attach.mjs</code>。</p>
+</div>
+
+<div class="box warn">
+<p><strong>与本轮结论无关但方案落地时要处理的：</strong></p>
+<ul>
+<li><strong>共享会话的连带风险</strong>：用户登出 / 会话过期会同时中断监听；若目标站轮换 <code>Set-Cookie</code> 会话 token，
+    并发请求存在竞态。需按站点抓包判断。</li>
+<li><strong>风控溅射</strong>：监听产生的请求与用户共享同一账号，异常速率可能导致用户侧被限流或弹验证码。需节流并可关。</li>
+<li><strong>静默掐断</strong>：若同一物理浏览器上还跑着 external 回放，其 <code>finally</code> 的 <code>provider.stop()</code>
+    会关掉浏览器（<code>closeOnFinish</code> 可配），监听的 WebSocket 会无声断开 —— 必须在 <code>ws.on('close')</code> 明确报错。</li>
+<li><strong>OOPIF / Service Worker / 扩展页</strong>是独立 target，只 attach <code>page</code> 类型会漏。</li>
+</ul>
+</div>
+
+<h2>七、复现方式</h2>
+<pre><code># 拓扑综合验证（自起 headed Chromium，离线）
+node scripts/verify-passive-topology.mjs
+
+# 真实 Chrome 下的完整场景（工具窗口翻页提取 + 用户页零变化）
+node scripts/verify-passive-topology3.mjs
+
+# 焦点测量方法的阴性对照（证明 hasFocus 在 Playwright 下失灵）
+node scripts/verify-focus-sanity.mjs
+
+# 用 Win32 前台窗口重测焦点（带阴性对照，结论可信）
+node scripts/verify-focus-real.mjs
+
+# noDefaults 的 A/B 对照（决定改动 A）
+node scripts/verify-nodefaults.mjs
+
+# AdsPower 只接入探测（只读；需先手动打开一个环境）
+node scripts/probe-adspower-attach.mjs</code></pre>
+<p class="muted">
+前四个脚本使用系统 Chrome 并创建<strong>独立临时 profile</strong>，不触碰任何真实浏览器数据；
+最后一个只发查询请求，不启动 / 不关闭环境、不加载登录态。
+</p>
+
+</main>
+</body>
+</html>
