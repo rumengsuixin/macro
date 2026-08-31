@@ -183,7 +183,7 @@
 <p class="sub">在「用户完全无感」前提下，额外监听一个页面的数据变化 · 全部结论均有实测脚本支撑，含<strong>真实 AdsPower 环境</strong> · 2026-08-31</p>
 
 <p class="lede">
-<strong>结论：可行，而且比预想的干净。</strong>关键在于放弃「寄生用户的标签页」这条窄路，改用
+<strong>结论：可行，而且比预想的干净。功能已于 2026-08-31 落地，见 §七。</strong>关键在于放弃「寄生用户的标签页」这条窄路，改用
 <strong>工具自己的后台窗口</strong>；AdsPower 侧则用 <code>/browser/active</code> 只读接入已在运行的环境，<strong>完全不调
 <code>start</code> / <code>stop</code></strong>，因而不会启动、不会关闭、不会打断用户。
 落地时<strong>现有回放路径可以一行不改</strong>，新增全部集中在新 provider 与新的监听入口里。<br>
@@ -574,19 +574,22 @@ Playwright 对默认 context 的强制覆盖让下载捕获白捡地能用，加
 <tbody>
 <tr><td><code>continueResponse</code>（对照）</td><td class="ok">是</td>
     <td class="no">否，留下 <code>PROBE.bin</code></td><td class="ok">存活 / 0</td></tr>
-<tr><td><code>failRequest('Aborted')</code></td><td class="ok">是</td>
-    <td class="no">否，留下 <code>downloads.htm.crdownload</code></td><td class="ok">存活 / 0</td></tr>
-<tr><td><strong><code>fulfillRequest</code>（204 空体）</strong></td><td class="ok">是</td>
+<tr><td><strong><code>failRequest('Aborted')</code></strong></td><td class="ok">是</td>
     <td class="ok"><strong>是，目录为空</strong></td><td class="ok">存活 / 0</td></tr>
+<tr><td><code>fulfillRequest</code>（204 空体）</td><td class="ok">是</td>
+    <td class="no">否，留下 <code>downloads.htm.crdownload</code></td><td class="ok">存活 / 0</td></tr>
 </tbody>
 </table>
+<p class="muted">本表此前把 B、C 两行的结果记反了（曾写成「204 干净、Aborted 留 <code>.crdownload</code>」）。
+落地时重跑 <code>verify-download-no-trace.mjs</code> 才发现，已按重跑结果改正：<strong>留下
+<code>.crdownload</code> 残骸的是 204 那条，Aborted 才是干净的</strong>。实现按重跑结果走。</p>
 </div>
 
 <div class="box ok">
 <p><strong>最终结论：「监听模式必须牺牲下载」不成立。</strong>
 要放弃的只是 Playwright 那层 <code>download</code> 封装，<strong>不是能力本身</strong>。
 监听路径的做法是：<code>noDefaults</code> 接管 → 只在工具窗口 session 上 <code>Fetch.enable</code>（响应阶段）
-→ <code>getResponseBody</code> 取字节 → <code>fulfillRequest</code> 204 收尾。
+→ <code>getResponseBody</code> 取字节 → <code>failRequest('Aborted')</code> 收尾。
 四项要求（完整字节 / 用户下载不受影响 / 用户目录零留痕 / 页面不坏）同时满足，
 且<strong>全程不碰 <code>Browser.setDownloadBehavior</code></strong>。</p>
 <p class="muted">代价是这条路拿到的是「响应字节」而非「浏览器下载好的文件」：需要多步跳转、由浏览器拼接或经
@@ -658,6 +661,9 @@ Blob 生成的下载不在其列——那类本来也不是单个 HTTP 响应。
 
 <h2>六、尚未验证的部分</h2>
 
+<p class="muted">本节是<strong>落地之前</strong>的待验清单，原样保留。其中若干条已在实现过程中有了结论
+（新窗口的遮挡副作用、下载收尾动作记反、连接断开的处置），见 §七；仍然没做的部分收在 §7.4。</p>
+
 <div class="box ok">
 <p><strong>原先列为待验的三项已全部实测通过</strong>（2026-08-31，真实 AdsPower 环境）：端点真实响应结构 ·
 定制内核下 <code>createTarget</code> 的行为 · 新窗口指纹一致性。详见 §4.1 / §4.2。</p>
@@ -680,12 +686,104 @@ Blob 生成的下载不在其列——那类本来也不是单个 HTTP 响应。
     并发请求存在竞态。需按站点抓包判断。</li>
 <li><strong>风控溅射</strong>：监听产生的请求与用户共享同一账号，异常速率可能导致用户侧被限流或弹验证码。需节流并可关。</li>
 <li><strong>静默掐断</strong>：若同一物理浏览器上还跑着 external 回放，其 <code>finally</code> 的 <code>provider.stop()</code>
-    会关掉浏览器（<code>closeOnFinish</code> 可配），监听的 WebSocket 会无声断开 —— 必须在 <code>ws.on('close')</code> 明确报错。</li>
+    会关掉浏览器（<code>closeOnFinish</code> 可配），监听的 WebSocket 会无声断开。
+    <span class="tag ev">已处理</span>监听侧监听 <code>disconnected</code> 事件，一次性收尾并说明原因（§7.2）。</li>
 <li><strong>OOPIF / Service Worker / 扩展页</strong>是独立 target，只 attach <code>page</code> 类型会漏。</li>
 </ul>
 </div>
 
-<h2>七、复现方式</h2>
+<h2>七、已落地实现（2026-08-31）</h2>
+
+<p>上面几节是可行性论证，这一节是<strong>实际做出来的东西</strong>。功能已接入侧栏「👁 旁路监听」面板，
+可视化填写、随时启停，全部代码集中在监听路径，回放路径一行未改。</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>层</th><th>做了什么</th><th>落在哪</th></tr></thead>
+<tbody>
+<tr><td>接入</td><td>新增 <code>adspower-attach</code> 提供方：只接管<strong>已经开着</strong>的环境，
+    <code>start()</code> 不启动任何东西、<code>stop()</code> 是空操作</td><td><code>core/browser-providers/</code></td></tr>
+<tr><td>连接</td><td>监听连接单独带 <code>noDefaults: true</code>（回放连接不带，互不影响）</td><td><code>core/passive-watcher.ts</code></td></tr>
+<tr><td>取页</td><td><code>Target.createTarget({newWindow:true, background:true})</code> 开自己的窗口，
+    再靠 <code>Target.getTargetInfo</code> 反查确定性地对上 Playwright 的 Page（不靠 URL 猜）</td><td>同上</td></tr>
+<tr><td>采集</td><td>定时复用现成的 <code>extractor.ts</code>（4 种模式、翻页全都能用），
+    指纹比对判变化，变化按 JSONL 落到 <code>watch/</code></td><td>同上</td></tr>
+<tr><td>下载</td><td>只在自己那个 target 的 session 上 <code>Fetch.enable</code>（响应阶段）取字节，
+    落到 <code>watch/downloads/</code>，<code>failRequest('Aborted')</code> 收尾</td><td>同上</td></tr>
+<tr><td>收尾</td><td>只 <code>Target.closeTarget</code> 关自己那一个窗口；<strong>永不调用 provider 的
+    <code>stop()</code></strong>（那是用户的浏览器）</td><td>同上</td></tr>
+<tr><td>界面</td><td>侧栏面板 + 4 个 IPC 频道 + 一路事件推送</td><td><code>main.ts</code> / <code>preload.ts</code> / 渲染层</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>7.1 落地时才发现的两件事</h3>
+
+<div class="box warn">
+<p><strong>一、<code>background:true</code> 不等于「不打扰」。</strong>它只保证不抢<strong>焦点</strong>，
+新窗口照样<strong>盖在用户的窗口上</strong>。实测用户页的定时器因此从满速 30 次/3 秒掉到 3 次 ——
+浏览器判定那个窗口被遮挡，把它降频了。<strong>用户页跑慢了，这就是货真价实的干扰。</strong></p>
+<p>解法是开窗后立刻 <code>Browser.setWindowBounds({windowState:'minimized'})</code>。
+最小化会让我们自己被降频，再用 target 级的 <code>Emulation.setFocusEmulationEnabled</code> 单独顶回来 ——
+这条命令只作用于我们自己的 target，用户的页不受任何影响（<code>verify-watcher-focus-scope</code> 正是在最小化状态下测出 50/50 tick、rAF 301 的）。
+副作用还是好的：用户屏幕上不会凭空多出一个窗口，只在任务栏留个图标，他想看随时点开。</p>
+</div>
+
+<div class="box warn">
+<p><strong>二、「用户页变慢了」不一定是我们干的。</strong>自检里「用户页降频」这条断言一度反复失败。
+做了对照实验（<strong>完全不启动监听</strong>，只让 Chrome 自己待着）才看清：用户页从头到尾就是
+<code>hidden</code>、定时器只有 3 次/3 秒 —— 因为终端窗口盖着它、远程桌面处于断开态。
+Chrome 刚启动那一瞬是系统前台，所以<strong>首采必然是 visible</strong>，拿它当基线就会把桌面的事算到监听头上。</p>
+<p>自检因此改成<strong>双基线</strong>：首采之后再来一次「对照采样」，仍不启动任何监听。
+对照本身若已是 <code>hidden</code>，说明这台机器此刻的桌面状态承载不了这条判据，如实<strong>跳过并说明</strong> ——
+环境不成立时判「通过」是自欺，判「失败」是诬告。</p>
+</div>
+
+<h3>7.2 异常情况的处置</h3>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>情况</th><th>处置</th></tr></thead>
+<tbody>
+<tr><td>目标环境根本没开</td><td>provider 抛可读中文错误，说清「不会替你启动」并给出下一步；绝不代开</td></tr>
+<tr><td>用户中途关掉整个浏览器 / 环境</td><td><code>disconnected</code> 事件一次性收尾，说明原因；不再每轮空转刷同一个错</td></tr>
+<tr><td>用户手动关掉<strong>我们的</strong>监听窗口</td><td>视为「他不想监听了」，安静停止，不自作主张重开</td></tr>
+<tr><td>跑着跑着登录态失效</td><td>按「页面被跳走 + 这轮采到的全是空值」判定（不猜 <code>/login</code> 之类关键词，也不能只看行数 ——
+    single 模式在登录页也会返回一行空值）。<strong>只提醒一次</strong>、<strong>不停监听</strong>；
+    用户在自己浏览器里重新登录后，下一轮自动恢复</td></tr>
+<tr><td>下载通配填成 <code>*</code></td><td>拒绝开启下载捕获（命中的每条请求都会被掐掉，<code>*</code> 等于把监听页自己掐死），
+    但监听本身照常工作；界面与主进程两道都拦</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>7.3 自检</h3>
+<pre><code># 端到端：数据照采 + 用户那边零干扰 + 三类异常（需本机 Chrome）
+node scripts/verify-passive-watcher.mjs
+
+# 下载捕获：接走自己的、不碰用户的（需本机 Chrome）
+node scripts/verify-watch-download.mjs
+
+# 焦点模拟的作用范围：只影响自己的 target
+node scripts/verify-watcher-focus-scope.mjs
+
+# UI ↔ IPC 四段接线与安全底线（离线静态比对）
+node scripts/verify-watch-ipc.mjs
+
+# 接管型 provider：连得上、不代启动、不关用户的浏览器（需先手动打开一个 AdsPower 环境）
+node scripts/verify-adspower-attach.mjs</code></pre>
+
+<h3>7.4 仍然没做的</h3>
+<ul>
+<li><strong>监听与 external 回放同时连同一个浏览器</strong>未验证（<code>noDefaults</code> 的互相污染）。
+    在验证之前，界面上不要同时开这两条路。</li>
+<li>多环境并行监听未做：同一时刻只允许一个监听任务 —— 多开会往用户浏览器里塞多个窗口，
+    而这个功能的全部价值就在于不打扰。</li>
+<li><code>Network.enable</code> 长期挂载的内存增长、真实业务站点上的长跑表现，均未测。</li>
+<li>风控溅射（监听请求与用户共用同一账号）只能靠调大间隔缓解，没有别的办法。</li>
+</ul>
+
+<h2>八、复现方式</h2>
 <pre><code># 拓扑综合验证（自起 headed Chromium，离线）
 node scripts/verify-passive-topology.mjs
 
