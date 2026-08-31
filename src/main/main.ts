@@ -696,6 +696,8 @@ function registerIpc(): void {
                 intervalMs: number;
                 refresh?: WatchOptions['refresh'];
                 external: WatchOptions['external'];
+                /** 下载捕获的地址通配;留空 = 不碰下载 */
+                downloadPattern?: string;
             }
         ): Promise<{ ok: boolean; error?: string }> => {
             if (activeWatcher) {
@@ -710,6 +712,11 @@ function registerIpc(): void {
                 intervalMs: opts.intervalMs,
                 refresh: opts.refresh,
                 outFile: path.join(watchDir, `watch-${stamp}.jsonl`),
+                // 目录固定在 watch/downloads 下,不让用户填路径:填错路径是穿越与误写的第一来源,
+                // 而这里没有任何需要用户自定目录的理由(面板上有「打开目录」)。
+                download: opts.downloadPattern?.trim()
+                    ? { urlPattern: opts.downloadPattern.trim(), dir: path.join(watchDir, 'downloads') }
+                    : undefined,
                 onSnapshot: (info) => {
                     // 每轮都推:UI 要能看出「还活着」,而不只是「变了才有反应」
                     if (!sender.isDestroyed()) {
@@ -717,6 +724,16 @@ function registerIpc(): void {
                             kind: info.changed ? 'change' : 'tick',
                             at: info.at,
                             rows: info.rows,
+                            status: watcher.getStatus(),
+                        });
+                    }
+                },
+                onDownload: (info) => {
+                    if (!sender.isDestroyed()) {
+                        sender.send('watch-update', {
+                            kind: 'download',
+                            at: info.at,
+                            message: `已捕获下载 ${path.basename(info.file)}(${info.bytes} 字节)`,
                             status: watcher.getStatus(),
                         });
                     }

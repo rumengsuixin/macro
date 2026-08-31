@@ -26,6 +26,7 @@ const PORT = 39991;
 const CDP_PORT = 39992;
 
 let counter = 1;
+let loggedOut = false;
 const server = http.createServer((req, res) => {
     if (req.url.startsWith('/bump')) {
         counter++;
@@ -33,7 +34,23 @@ const server = http.createServer((req, res) => {
         res.end('ok ' + counter);
         return;
     }
+    if (req.url.startsWith('/kick')) {
+        loggedOut = req.url.includes('=1');
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('ok');
+        return;
+    }
+    // 登录态失效的真实形态:目标页被 302 踢到登录页,于是采到 0 行
+    if (req.url.startsWith('/watch') && loggedOut) {
+        res.writeHead(302, { location: '/login' });
+        res.end();
+        return;
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    if (req.url.startsWith('/login')) {
+        res.end('<!doctype html><meta charset="utf-8"><title>请登录</title><div id="tip">请先登录</div>');
+        return;
+    }
     if (req.url.startsWith('/watch')) {
         res.end(
             '<!doctype html><meta charset="utf-8"><title>被监听页</title>' +
@@ -148,11 +165,21 @@ const check = (ok, label, extra) => {
 };
 
 console.log('【基线】监听启动前,先记录用户页的状态');
+const userFirst = await sampleUser(3000);
+console.log(
+    '  首采:定时器 ' + userFirst.t + ' 次,rAF ' + userFirst.r + ' 次,visibility=' + userFirst.vis
+);
+// **对照采样**:仍然什么都没启动,只是再等一轮。
+// 这一步是实测逼出来的:Chrome 刚启动那一瞬是系统前台,首采必然 visible;
+// 等桌面焦点回到别的程序(终端、远程桌面断开等),用户页会**自己**变 hidden 并降频。
+// 拿首采当基准,就会把桌面的事算到监听头上(实测「30 → 3」的假失败正是这么来的)。
+// 所以比较基准取对照采样;若对照本身已经 hidden,说明本机桌面此刻根本承载不了这条判据,如实跳过。
 const userBefore = await sampleUser(3000);
 console.log(
-    '  用户页:' + userBefore.url + ' 定时器 ' + userBefore.t + ' 次,rAF ' + userBefore.r + ' 次,' +
-        'visibility=' + userBefore.vis + '\n'
+    '  对照(仍未启动监听):定时器 ' + userBefore.t + ' 次,rAF ' + userBefore.r + ' 次,visibility=' +
+        userBefore.vis + '\n'
 );
+const occlusionTestable = userBefore.vis === 'visible' && userBefore.t >= 15;
 
 // ── 启动监听 ──────────────────────────────────────────────────────────
 const snaps = [];
@@ -223,20 +250,25 @@ check(userDuring.mark === userBefore.mark, '⑤b 用户页内容未被改写', J
 // 同时报 visibilityState:它是「有没有被我们的窗口盖住」的直接证据,
 // 只看 tick 数会把「Chrome 整个窗口被别的程序挡住」误算到我们头上。
 const jump = Math.abs(userDuring.t - userBefore.t) > 15;
-check(
-    !jump,
-    '⑥ 用户页运行速度未被我们改变(不加速也不拖慢)',
-    '定时器 ' + userBefore.t + ' → ' + userDuring.t + ' 次;visibility ' + userBefore.vis + ' → ' + userDuring.vis
-);
-check(
-    userDuring.vis === userBefore.vis,
-    '⑥c 用户页可见性未被我们的窗口改变',
-    userBefore.vis + ' → ' + userDuring.vis
-);
-if (userBefore.t < 15) {
+if (!occlusionTestable) {
+    // 不算通过也不算失败:环境不成立时给出「通过」是自欺,给出「失败」是诬告。
     console.log(
-        '      ⚠ 本轮基线本身就处于降频状态(' + userBefore.t + ' 次)—— 说明 Chrome 窗口当时不在系统前台,' +
-            '这一条的区分力弱;想要强证据,请让 Chrome 窗口保持在前台再跑一次。'
+        '  ⊘ ⑥/⑥c 跳过 —— 对照采样里用户页就已经是 ' + userBefore.vis + '、定时器仅 ' + userBefore.t +
+            ' 次,即「没有监听也这样」。这台机器此刻的桌面状态(窗口被别的程序遮挡/远程桌面已断开)' +
+            '让这条判据失去区分力;想拿到强证据,请让 Chrome 窗口留在前台可见再跑一次。'
+    );
+    console.log('     参考值(不计入结论):定时器 ' + userBefore.t + ' → ' + userDuring.t + ' 次,visibility ' +
+        userBefore.vis + ' → ' + userDuring.vis);
+} else {
+    check(
+        !jump,
+        '⑥ 用户页运行速度未被我们改变(不加速也不拖慢)',
+        '定时器 ' + userBefore.t + ' → ' + userDuring.t + ' 次;visibility ' + userBefore.vis + ' → ' + userDuring.vis
+    );
+    check(
+        userDuring.vis === userBefore.vis,
+        '⑥c 用户页可见性未被我们的窗口改变',
+        userBefore.vis + ' → ' + userDuring.vis
     );
 }
 check(errors.length === 0, '⑥b 监听过程无错误', errors.length ? errors[0].slice(0, 60) : '无');
@@ -260,6 +292,49 @@ try {
 check(browserAlive, '⑦c 用户的浏览器仍然活着(closeOnFinish=true 也没关掉它)');
 const userAfter = await readUser();
 check(userAfter.url === userBefore.url, '⑦d 收尾后用户页依旧原封不动', userAfter.url);
+
+// ── ⑨ 跑着跑着登录态失效 ──────────────────────────────────────────────
+// 这是长跑任务的常态。页面被踢到登录页后采到 0 行,而「0 行」和「数据真的空了」
+// 在指纹上完全一样 —— 不提醒的话,用户会对着一屏「无变化」以为一切正常。
+console.log('\n【异常】跑着跑着登录态失效(目标页被踢到登录页)');
+const errors9 = [];
+const snaps9 = [];
+const watcher9 = new PassiveWatcher({
+    external: {
+        provider: 'manual',
+        endpoint: 'http://127.0.0.1:' + CDP_PORT,
+        apiBase: '',
+        profileId: '',
+        apiKey: '',
+        closeOnFinish: false,
+    },
+    url: BASE + '/watch',
+    extract: { mode: 'single', fields: [{ name: '值', selector: '#val', type: 'text' }] },
+    intervalMs: 1200,
+    refresh: 'reload',
+    onSnapshot: (x) => snaps9.push(x),
+    onError: (e) => errors9.push(e),
+});
+await watcher9.start();
+await new Promise((r) => setTimeout(r, 2000));
+await fetch(BASE + '/kick?on=1');
+await new Promise((r) => setTimeout(r, 4000));
+check(
+    errors9.some((e) => e.includes('登录态失效')),
+    '⑨ 登录态失效被指出来(而不是静静地采 0 行)',
+    errors9[0] ? errors9[0].slice(0, 50) : '一条提醒都没有'
+);
+const warnCount = errors9.filter((e) => e.includes('登录态失效')).length;
+check(warnCount === 1, '⑨b 只提醒一次,不每轮刷屏', '提醒 ' + warnCount + ' 次');
+check(watcher9.getStatus().running, '⑨c 监听没有因此停掉(用户可能马上就重新登录)');
+
+// 用户回到浏览器重新登录 → 下一轮应当自己恢复,不需要重开监听
+await fetch(BASE + '/kick?on=0');
+const before9 = snaps9.length;
+await new Promise((r) => setTimeout(r, 4000));
+const recovered = snaps9.slice(before9).some((x) => (x.rows[0] || {})['值'] || '');
+check(recovered, '⑨d 重新登录后自动恢复采集,无需重开监听', '恢复后新快照 ' + (snaps9.length - before9) + ' 次');
+await watcher9.stop();
 
 // ── ⑧ 用户中途把整个浏览器关掉 ────────────────────────────────────────
 // 放在最后做,因为它会毁掉这个 Chrome。不处理这条的话,浏览器一没,

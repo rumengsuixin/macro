@@ -253,6 +253,7 @@ interface ElectronAPI {
         intervalMs: number;
         refresh?: 'reload' | 'none';
         external: unknown;
+        downloadPattern?: string;
     }): Promise<{ ok: boolean; error?: string }>;
     stopWatch(): Promise<{ ok: boolean }>;
     watchStatus(): Promise<WatchStatusView | null>;
@@ -272,7 +273,7 @@ interface WatchStatusView {
 
 /** 监听推送事件:每轮一条,UI 据此显示「还活着」而不只是「变了才有反应」 */
 interface WatchUpdateView {
-    kind: 'tick' | 'change' | 'error';
+    kind: 'tick' | 'change' | 'error' | 'download';
     at: string;
     rows?: unknown[];
     message?: string;
@@ -3227,6 +3228,7 @@ const watchUrlInput = byId<HTMLInputElement>('watch-url');
 const watchInterval = byId<HTMLInputElement>('watch-interval');
 const watchReload = byId<HTMLInputElement>('watch-reload');
 const watchExtract = byId<HTMLTextAreaElement>('watch-extract');
+const watchDownload = byId<HTMLInputElement>('watch-download');
 const watchRowProfile = byId<HTMLDivElement>('watch-row-profile');
 const watchRowEndpoint = byId<HTMLDivElement>('watch-row-endpoint');
 const watchCopyExtractBtn = byId<HTMLButtonElement>('watch-copy-extract');
@@ -3260,6 +3262,7 @@ function saveWatchForm(): void {
                 interval: watchInterval.value,
                 reload: watchReload.checked,
                 extract: watchExtract.value,
+                download: watchDownload.value,
             })
         );
     } catch {
@@ -3279,13 +3282,14 @@ function loadWatchForm(): void {
         if (typeof v.interval === 'string') watchInterval.value = v.interval;
         if (typeof v.reload === 'boolean') watchReload.checked = v.reload;
         if (typeof v.extract === 'string') watchExtract.value = v.extract;
+        if (typeof v.download === 'string') watchDownload.value = v.download;
     } catch {
         /* 坏数据不该让面板起不来 */
     }
 }
 
 /** 事件列表追加一行(有界:超出上限就砍掉最老的) */
-function appendWatchEvent(text: string, cls: 'we-tick' | 'we-change' | 'we-error'): void {
+function appendWatchEvent(text: string, cls: 'we-tick' | 'we-change' | 'we-error' | 'we-download'): void {
     watchEvents.querySelector('.hint')?.remove();
     const line = document.createElement('div');
     line.className = cls;
@@ -3353,6 +3357,13 @@ watchStartBtn.addEventListener('click', async () => {
         logLocal('采集规则里没有任何字段(fields),监听会采不到东西。');
         return;
     }
+    const downloadPattern = watchDownload.value.trim();
+    if (downloadPattern === '*') {
+        // `*` 会把监听页自己的 HTML/脚本/接口响应一并掐掉,页面直接白屏。
+        // 主进程那边也拦(那是底线),这里拦是为了当场说清楚,而不是让用户对着白屏猜。
+        logLocal('下载捕获的通配不能填 *,那会把监听页自己的响应也掐掉。请填只圈得住下载地址的写法,例如 *export*。');
+        return;
+    }
     const seconds = Math.max(1, Number(watchInterval.value) || 60);
     watchStartBtn.disabled = true;
     watchStatusText.textContent = '正在连接你的浏览器…';
@@ -3361,6 +3372,7 @@ watchStartBtn.addEventListener('click', async () => {
         extract: extractCfg as never,
         intervalMs: seconds * 1000,
         refresh: watchReload.checked ? 'reload' : 'none',
+        downloadPattern,
         external: {
             provider: watchProvider.value,
             apiBase: '', // 留空 = 自动探测 AdsPower 真实端口
@@ -3409,6 +3421,8 @@ function setupWatchPanel(): void {
         const n = (info.rows || []).length;
         if (info.kind === 'error') {
             appendWatchEvent(t + ' 出错:' + (info.message || ''), 'we-error');
+        } else if (info.kind === 'download') {
+            appendWatchEvent(t + ' ⬇ ' + (info.message || '捕获到下载'), 'we-download');
         } else if (info.kind === 'change') {
             appendWatchEvent(t + ' ⚡ 数据变化(' + n + ' 行)', 'we-change');
         } else {

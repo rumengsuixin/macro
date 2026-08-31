@@ -26,7 +26,7 @@ type AiGenerateResult = GenerateResult;
 
 /** 旁路监听的推送事件:每轮采集完/变化/出错都推一条,UI 据此显示「还活着」而不只是「变了才有反应」 */
 export interface WatchUpdateEvent {
-    kind: 'tick' | 'change' | 'error';
+    kind: 'tick' | 'change' | 'error' | 'download';
     at: string;
     rows?: ExtractRow[];
     message?: string;
@@ -40,6 +40,7 @@ export interface WatchStartInput {
     intervalMs: number;
     refresh?: WatchOptions['refresh'];
     external: WatchOptions['external'];
+    downloadPattern?: string;
 }
 
 /** 回放暂停事件:主进程在执行到 pause 步骤时推送 */

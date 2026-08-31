@@ -67,9 +67,17 @@ const IDS = [
     'watch-url', 'watch-interval', 'watch-reload', 'watch-extract',
     'watch-row-profile', 'watch-row-endpoint', 'watch-copy-extract',
     'watch-start', 'watch-stop', 'watch-open-dir', 'watch-status', 'watch-status-text', 'watch-events',
+    'watch-download',
 ];
 const missing = IDS.filter((id) => !html.includes(`id="${id}"`));
 check(missing.length === 0, IDS.length + ' 个元素 id 都在 index.html 里', missing.length ? '缺:' + missing.join('、') : '');
+
+console.log('\n【三b】下载捕获这条支线也四段贯通');
+check(renderer.includes('downloadPattern,'), '渲染层把通配传了下去');
+check(preload.includes('downloadPattern?: string;'), 'preload 类型带上了它');
+check(main.includes("path.join(watchDir, 'downloads')"), '主进程把落盘目录钉死在 watch/downloads(不让用户填路径)');
+check(main.includes('watch-update'), '捕获到下载有推送回 UI 的通道');
+check(renderer.includes("info.kind === 'download'"), '渲染层认得 download 这类事件');
 
 console.log('\n【四】安全底线(改坏了就等于在用户浏览器里乱来)');
 check(watcher.includes('noDefaults: true'), '监听连接用 noDefaults —— 否则会接管用户自己的下载');
@@ -78,6 +86,10 @@ check(watcher.includes('Target.closeTarget'), '收尾用 Target.closeTarget 只�
 // 只允许出现「赋值」和「置空」,一旦出现调用形态 stopFn(...) 就是越界。
 check(!/stopFn\s*\(/.test(watcher) && !/stopFn\?\.\(/.test(watcher), '从不调用 provider 的 stop() —— 无权关用户的浏览器');
 check(watcher.includes("windowState: 'minimized'"), '监听窗口最小化 —— 否则会盖住用户窗口,害其被浏览器降频');
+// 命中的每条请求都会被 failRequest 掐掉;通配写成 `*` 就等于把监听页自己掐死。
+// 这条守卫掉了不会编译报错,只会变成「开了下载捕获就白屏」,所以钉住它。
+check(/pattern === '\*'/.test(watcher), '拒绝把下载通配写成 * —— 那会掐死监听页自身的响应');
+check(watcher.includes("errorReason: 'Aborted'"), '下载收尾用 failRequest(Aborted) —— 唯一不在用户下载目录留痕的做法');
 check(watcher.includes('setFocusEmulationEnabled'), '给监听窗口单独开焦点模拟 —— 最小化后不这么做,自己就被降频到没法采集');
 // 只看 ensureDirs 的函数体:watchDir 混进去,就会在只读目录/满盘时让**所有**回放一起失败
 const body = /function ensureDirs\(\)[\s\S]*?\n}/.exec(main)?.[0] || '';

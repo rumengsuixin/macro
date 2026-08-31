@@ -57,8 +57,30 @@ export interface WatchOptions {
     onSnapshot?: (info: { at: string; rows: ExtractRow[]; changed: boolean }) => void;
     /** 仅在数据发生变化时回调 */
     onChange?: (info: { at: string; rows: ExtractRow[]; previous: ExtractRow[] | null }) => void;
+    /**
+     * 下载捕获(可选)。不配 = 完全不碰下载。
+     *
+     * 监听窗口触发的下载,字节由我们在响应阶段自己接走存到 `dir`,并且**不会落进用户的下载目录**。
+     * 之所以不用 Playwright 那套下载 API:`connectOverCDP` 的下载行为是**浏览器级**的,
+     * 一改就把用户自己的下载也改了(实测 `Browser.setDownloadBehavior` 带 sessionId 也拦不住,
+     * 见 verify-download-scope-precise)。这里走 per-target 的 Fetch 拦截,才真正只圈住自己。
+     */
+    download?: {
+        /**
+         * 要接管的下载地址通配(CDP urlPattern 语法,`*` 匹配任意)。**必填,且不接受 `*`**。
+         *
+         * 这不是保守起见:命中的每一条请求都会被 `failRequest(Aborted)` 掐掉(那是不留痕的唯一办法),
+         * 写成 `*` 就会把监听页自己的 HTML、脚本、接口响应全部掐掉 —— 页面直接白屏,监听也就没了。
+         * 所以这里必须填只圈得住下载地址的模式,例如 `*export*`。
+         */
+        urlPattern: string;
+        /** 字节存到哪个目录(懒建) */
+        dir: string;
+    };
     /** 单轮出错回调。监听是长跑任务,**单轮失败不终止**,只报告 */
     onError?: (message: string) => void;
+    /** 捕获到一个下载文件时回调 */
+    onDownload?: (info: { at: string; url: string; file: string; bytes: number }) => void;
 }
 
 /** 监听状态,供 UI 显示 */
@@ -74,6 +96,54 @@ export interface WatchStatus {
     lastError: string | null;
     /** 最近一轮的行数 */
     lastRowCount: number;
+}
+
+/** `Fetch.requestPaused` 事件里我们用得上的那几个字段 */
+interface FetchPausedEvent {
+    requestId: string;
+    request?: { url?: string };
+    responseHeaders?: Array<{ name: string; value: string }>;
+}
+
+/**
+ * 决定捕获到的下载存成什么文件名:优先 `Content-Disposition` 里的 filename,
+ * 其次 URL 末段,都没有就用时间戳兜底。
+ * 一律消毒成纯文件名 —— 服务端给的名字是不可信输入,`../` 能把文件写到目录外面去。
+ */
+function pickDownloadName(e: FetchPausedEvent): string {
+    const headers = e.responseHeaders || [];
+    const cd = headers.find((h) => h.name.toLowerCase() === 'content-disposition')?.value || '';
+    // RFC 5987 的 filename*=UTF-8''xxx 优先(中文名常走这个),其次普通 filename=
+    const star = /filename\*\s*=\s*[^']*''([^;]+)/i.exec(cd);
+    const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(cd);
+    let name = '';
+    if (star) {
+        try {
+            name = decodeURIComponent(star[1].trim());
+        } catch {
+            name = star[1].trim();
+        }
+    } else if (plain) {
+        name = plain[1].trim();
+    }
+    if (!name) {
+        try {
+            name = decodeURIComponent(new URL(e.request?.url || '').pathname.split('/').pop() || '');
+        } catch {
+            name = '';
+        }
+    }
+    // 先把分隔符换掉再取 basename,`..` 这类相对路径片段就无处落脚;
+    // 再清掉 Windows 文件名非法字符与控制字符(连字符、空格是合法的,别顺手删掉)。
+    name = path
+        .basename(name.replace(/[\\/]/g, '_'))
+        .replace(/[<>:"|?*]/g, '_')
+        // 控制字符逐字过滤而不用正则:把控制字符写进正则字面量既难读、又极易被工具链改坏
+        .split('')
+        .map((ch) => ((ch.codePointAt(0) ?? 0) < 0x20 ? '_' : ch))
+        .join('')
+        .trim();
+    return name || `download-${Date.now()}.bin`;
 }
 
 /**
@@ -93,6 +163,8 @@ export class PassiveWatcher {
     /** 我们自己开的那个 target 的 id —— 收尾时只关它 */
     private targetId: string | null = null;
     private pageSession: CDPSession | null = null;
+    /** 是否已就「疑似登录失效」提醒过(避免每轮重复刷) */
+    private loginWarned = false;
     private stopFn: (() => Promise<void>) | null = null;
     private timer: NodeJS.Timeout | null = null;
     private stopped = false;
@@ -154,6 +226,8 @@ export class PassiveWatcher {
         // 顺序有讲究:先最小化(它会让窗口进入「不可见」从而被降频),再开焦点模拟把降频顶回去。
         await this.minimizeOwnWindow();
         await this.enableFocusForOwnWindow();
+        // 下载捕获是可选项:没配 download 时这里直接返回,连 Fetch 域都不开。
+        await this.enableDownloadCapture();
 
         this.status.running = true;
         this.stopped = false;
@@ -336,6 +410,7 @@ export class PassiveWatcher {
                 await this.page.goto(this.opts.url, { waitUntil: 'domcontentloaded', timeout });
             }
             const rows = await extract(this.page, this.opts.extract);
+            this.checkLoginState(rows);
             const fp = fingerprint(rows);
             const changed = this.lastFp !== null && fp !== this.lastFp;
             const isFirst = this.lastFp === null;
@@ -368,6 +443,120 @@ export class PassiveWatcher {
             this.opts.onError?.(msg);
         }
         this.schedule();
+    }
+
+    /**
+     * 登录态失效的识别与提醒。
+     *
+     * 监听是长跑任务,跑着跑着 cookie 过期是常态。此时页面通常会被**跳走**到登录页,
+     * 于是采到的是登录页的空结果 —— 而空结果与「数据真的为空」在指纹上没有区别,
+     * 不提醒的话,用户会对着一屏「无变化」以为一切正常,其实早就断了。
+     *
+     * 判据只用「最终 URL 的路径被跳走」这一条硬信号,不猜关键词:
+     * 各家登录页地址千奇百怪,靠 /login 之类的词库既漏又误。跳走本身已经足够说明问题。
+     * 提醒只发一次(fixed 后自动复位),避免每轮刷屏;监听**不停**——
+     * 用户完全可能在自己的浏览器里重新登录,那之后下一轮就会自己恢复。
+     */
+    private checkLoginState(rows: ExtractRow[]): void {
+        if (!this.page) {
+            return;
+        }
+        let redirected = false;
+        let now = '';
+        try {
+            now = this.page.url();
+            const a = new URL(now);
+            const b = new URL(this.opts.url);
+            redirected = a.origin !== b.origin || a.pathname !== b.pathname;
+        } catch {
+            return; // URL 解析不了就不判,宁可不提醒也不误报
+        }
+        // 「被跳走」单独一条还不够:有站点本来就会正常跳转(/ → /home、补语言前缀等),
+        // 只凭跳转就报会天天误报。加上「这一轮采到的全是空值」才有把握 ——
+        // 登录页上任何业务选择器都取不到东西,而正常跳转后的页面照样有数据。
+        // (注意不能用「行数为 0」:single 模式即使在登录页也会返回一行空值。)
+        const allEmpty =
+            rows.length === 0 ||
+            rows.every((r) => Object.values(r).every((v) => String(v ?? '').trim() === ''));
+        if (redirected && allEmpty) {
+            if (!this.loginWarned) {
+                this.loginWarned = true;
+                const msg =
+                    '页面被跳转到了 ' + now + ' 且没采到数据,通常是登录态失效了。' +
+                    '请在你自己的浏览器里重新登录,监听会自动恢复(不用重开)。';
+                logError('旁路监听:' + msg);
+                this.opts.onError?.(msg);
+            }
+            return;
+        }
+        if (this.loginWarned && (!redirected || !allEmpty)) {
+            this.loginWarned = false;
+            logInfo('旁路监听:页面已回到目标地址,监听恢复正常。');
+        }
+    }
+
+    /**
+     * 开启下载捕获(仅当配置了 `download`)。
+     *
+     * 只挂在**我们自己那个 target 的 session** 上,所以用户在别的标签页下载什么都不经过这里。
+     * 收尾动作固定为 `failRequest(Aborted)`,这是三选一实测出来的唯一正解
+     * (scripts/verify-download-no-trace):`continueResponse` 会让文件照样落进**用户的下载目录**,
+     * `fulfillRequest(204)` 更糟——留下一个 `.crdownload` 残骸。用户看见自己没下过的文件就是留痕。
+     */
+    private async enableDownloadCapture(): Promise<void> {
+        const dl = this.opts.download;
+        const sess = this.pageSession;
+        if (!dl || !sess) {
+            return;
+        }
+        // 空模式或 `*` 会把监听页自己的全部响应一并掐掉,等于自杀。宁可不开,也不能开成这样。
+        const pattern = (dl.urlPattern || '').trim();
+        if (!pattern || pattern === '*') {
+            logError('旁路监听:下载捕获需要一个具体的地址通配(不能为空、也不能是 *),已跳过下载捕获。');
+            return;
+        }
+        sess.on('Fetch.requestPaused', (e) => {
+            void this.onDownloadPaused(sess, dl.dir, e as FetchPausedEvent);
+        });
+        await sess.send('Fetch.enable', {
+            patterns: [{ urlPattern: pattern, requestStage: 'Response' }],
+        });
+        logInfo(`旁路监听:已开启下载捕获,文件将存到 ${dl.dir}(不经过你的下载目录)。`);
+    }
+
+    /** 响应阶段拿到字节 → 落盘 → 掐掉这条下载,使浏览器不再把它当下载处理 */
+    private async onDownloadPaused(sess: CDPSession, dir: string, e: FetchPausedEvent): Promise<void> {
+        const requestId = e.requestId;
+        const url = e.request?.url || '';
+        try {
+            const body = (await sess.send('Fetch.getResponseBody', { requestId })) as {
+                body: string;
+                base64Encoded: boolean;
+            };
+            const buf = Buffer.from(body.body, body.base64Encoded ? 'base64' : 'utf-8');
+            const file = this.uniqueDownloadPath(dir, pickDownloadName(e));
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(file, buf);
+            logInfo(`旁路监听:已捕获下载 ${path.basename(file)}(${buf.length} 字节)。`);
+            this.opts.onDownload?.({ at: new Date().toISOString(), url, file, bytes: buf.length });
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            logError(`旁路监听:捕获下载失败(${url}):${msg}`);
+        } finally {
+            // 无论成败都要给这条请求一个结局,否则它会一直悬着、页面转圈转到超时。
+            await sess.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => undefined);
+        }
+    }
+
+    /** 同名文件不覆盖:加 -1、-2 …(监听是长跑任务,同一个导出名会反复出现) */
+    private uniqueDownloadPath(dir: string, name: string): string {
+        const ext = path.extname(name);
+        const base = path.basename(name, ext);
+        let candidate = path.join(dir, name);
+        for (let i = 1; fs.existsSync(candidate); i++) {
+            candidate = path.join(dir, `${base}-${i}${ext}`);
+        }
+        return candidate;
     }
 
     /** 变化记录 JSONL 追加写:懒建目录,出错即熔断(监听本身不能因为写不了盘而中断) */
