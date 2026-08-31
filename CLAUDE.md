@@ -51,6 +51,7 @@
 - `xlsxIntgration融合设计.html` — 与外部 Python 银行整合项目的融合评估(仅设计文档)
 - `外部浏览器接入.html` — 接管 AdsPower 等指纹浏览器:两种接入方式配置步骤 · **能力矩阵**(主干必通 / `saveBodies` 不可用)· 被忽略的内置专属设置及原因
 - `旁路监听可行性实测.html` — 「用户无感下额外监听某页」的实测结论/三种拓扑/落地改动清单 + §七 已落地实现与踩坑
+- `旁路监听扩展设计.html` — 多任务/三态窗口池(活跃·空转·释放)/差分驱动深度的设计稿,分 8 步实施(未实施)
 - `打包指南.md` — Win/Mac 安装包打包(自带 Chromium;两平台均可走 GitHub Actions:`build-win.yml`(手动/tag,x64 NSIS)· `build-mac.yml`(未签名 dmg))
 - `examples/` — 演示宏 `demo-macro.json` / `demo-list-action.json` + `request-rules.example.json`
 - `macros/1epin*.json` — 1epin.com 三条成品线(订单 16 列 / 付款 10 列 / Pin 码 6 列一行一 Pin);逻辑来源 `xlsxIntgration/docs/代号4-1epin抓取逻辑归档.html`,状态与边界见 `开发计划.md`「业务宏库」

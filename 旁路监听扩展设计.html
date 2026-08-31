@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>旁路监听扩展设计（多任务 + 窗口池 + 差分深度）</title>
+<style>
+    :root {
+        --bg: #ffffff;
+        --surface: #f7f8fa;
+        --surface-2: #eef0f4;
+        --text: #1a1d21;
+        --text-soft: #3d4450;
+        --muted: #6b7280;
+        --border: #d8dce3;
+        --accent: #2563eb;
+        --ok: #157f3d;
+        --warn: #a15c00;
+        --err: #b42318;
+        --code-bg: #f2f4f7;
+    }
+
+    :root:not([data-theme="light"]) {
+        color-scheme: light;
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+            --bg: #14171c;
+            --surface: #1b1f26;
+            --surface-2: #232830;
+            --text: #e8eaed;
+            --text-soft: #c3c8d1;
+            --muted: #949cab;
+            --border: #333a45;
+            --accent: #6ea8fe;
+            --ok: #4ec97a;
+            --warn: #e0a33a;
+            --err: #f27a70;
+            --code-bg: #21262e;
+            color-scheme: dark;
+        }
+    }
+
+    :root[data-theme="dark"] {
+        --bg: #14171c;
+        --surface: #1b1f26;
+        --surface-2: #232830;
+        --text: #e8eaed;
+        --text-soft: #c3c8d1;
+        --muted: #949cab;
+        --border: #333a45;
+        --accent: #6ea8fe;
+        --ok: #4ec97a;
+        --warn: #e0a33a;
+        --err: #f27a70;
+        --code-bg: #21262e;
+        color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+        margin: 0;
+        padding: 32px 20px 64px;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.75 "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+    }
+
+    main { max-width: 940px; margin: 0 auto; }
+
+    h1 {
+        font-size: 26px;
+        margin: 0 0 6px;
+        letter-spacing: .3px;
+    }
+
+    .sub {
+        color: var(--muted);
+        margin: 0 0 28px;
+        font-size: 14px;
+    }
+
+    h2 {
+        font-size: 19px;
+        margin: 36px 0 12px;
+        padding-bottom: 7px;
+        border-bottom: 2px solid var(--border);
+    }
+
+    h3 {
+        font-size: 16px;
+        margin: 24px 0 8px;
+        color: var(--text-soft);
+    }
+
+    p, li { color: var(--text-soft); }
+
+    code {
+        background: var(--code-bg);
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: 13px;
+        color: var(--text);
+    }
+
+    pre {
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px 14px;
+        overflow-x: auto;
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    pre code { background: none; padding: 0; }
+
+    .table-wrap { overflow-x: auto; margin: 14px 0; }
+
+    table {
+        border-collapse: collapse;
+        width: 100%;
+        min-width: 520px;
+        font-size: 14px;
+    }
+
+    th, td {
+        border: 1px solid var(--border);
+        padding: 8px 11px;
+        text-align: left;
+        vertical-align: top;
+    }
+
+    th {
+        background: var(--surface-2);
+        font-weight: 600;
+        color: var(--text);
+        white-space: nowrap;
+    }
+
+    tbody tr:nth-child(even) { background: var(--surface); }
+
+    .ok { color: var(--ok); font-weight: 600; }
+    .no { color: var(--err); font-weight: 600; }
+    .partial { color: var(--warn); font-weight: 600; }
+
+    .box {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-left: 4px solid var(--accent);
+        border-radius: 0 8px 8px 0;
+        padding: 12px 16px;
+        margin: 16px 0;
+    }
+
+    .box.warn { border-left-color: var(--warn); }
+    .box.danger { border-left-color: var(--err); }
+    .box p:first-child { margin-top: 0; }
+    .box p:last-child { margin-bottom: 0; }
+    .box strong { color: var(--text); }
+
+    ol, ul { padding-left: 24px; }
+    li { margin: 5px 0; }
+
+    .steps { counter-reset: step; list-style: none; padding-left: 0; }
+
+    .steps > li {
+        counter-increment: step;
+        position: relative;
+        padding-left: 38px;
+        margin: 14px 0;
+    }
+
+    .steps > li::before {
+        content: counter(step);
+        position: absolute;
+        left: 0;
+        top: 1px;
+        width: 25px;
+        height: 25px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 13px;
+        font-weight: 700;
+    }
+
+    footer {
+        margin-top: 48px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 13px;
+    }
+</style>
+</head>
+<body>
+<main>
+
+<h1>旁路监听扩展设计</h1>
+<p class="sub">多任务 · 三态窗口池 · 差分驱动的深度 —— 2026-08-31 设计稿，尚未实施</p>
+
+<div class="box">
+    <p><strong>一句话</strong>:把旁路监听从「一次盯一个页面的小工具」变成「能盯一批页面、且平时几乎不占资源的常驻哨兵」,
+    同时<strong>一个字不动</strong>「不打扰用户」那条底线。</p>
+</div>
+
+<h2>一、现状与缺口</h2>
+
+<p>当前 <code>PassiveWatcher</code> 一个类里塞了三种关注点(连浏览器 / 管窗口 / 跑采集),
+并由 <code>main.ts</code> 的 <code>activeWatcher</code> 单例把并发锁死为 1。它欠缺的是<strong>监听数量</strong>与<strong>监听深度</strong>。</p>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>能力</th><th>旁路监听</th><th>依据</th></tr></thead>
+    <tbody>
+        <tr><td>提取 4 模式 + 字段清洗 <code>transform</code></td><td class="ok">✅</td><td>直接复用 <code>extract()</code></td></tr>
+        <tr><td>登录失效判定</td><td class="ok">✅</td><td><code>passive-watcher.ts</code> <code>checkLoginState</code></td></tr>
+        <tr><td>下载捕获</td><td class="ok">✅ 独有路径</td><td>per-target <code>Fetch</code> 拦截落 <code>watch/downloads/</code></td></tr>
+        <tr><td>翻页</td><td class="no">❌</td><td><code>extract()</code> 只传 2 个参,<code>pagination</code> 缺省 = 单页</td></tr>
+        <tr><td>list-detail 补抓快照</td><td class="no">❌</td><td>第 5 参 <code>resume</code> 未传 = 每轮全量重抓</td></tr>
+        <tr><td>list-action 下载节流</td><td class="no">❌</td><td>第 4 参 <code>downloads</code> 未传</td></tr>
+        <tr><td>请求拦截 9 支路 / JS Hook</td><td class="no">❌</td><td><code>loadRequestRules</code> 只挂给 runner</td></tr>
+        <tr><td>回放行为档 / 事件钩子 / 导出 / 后处理</td><td class="no">❌</td><td>只写 jsonl</td></tr>
+        <tr><td>并发任务数</td><td class="no">1</td><td><code>activeWatcher</code> 单例守卫</td></tr>
+    </tbody>
+</table>
+</div>
+
+<h2>二、三条核心判断</h2>
+
+<h3>判断一:数量和深度是同一个瓶颈的两个方向</h3>
+<p>两者消耗的是同一份预算 —— <strong>用户那台机器的资源</strong>与<strong>对目标站的请求量</strong>。
+每个监听窗口都开了 <code>Emulation.setFocusEmulationEnabled</code>,即<strong>故意不让它降频</strong>;
+一个满速窗口没问题,十个满速窗口就是十个渲染进程抢 CPU —— 机器一卡用户就「有感」,
+从内部击穿本模块唯一的设计约束。</p>
+<p>所以骨架不是「把回放的能力搬过来」,而是<strong>加一个预算层</strong>:
+全局并发上限 + 单轮耗时上限 + 深度由差分驱动。这是监听与回放的根本分野 ——
+回放抓一次,监听抓无数次,<strong>任何单轮成本都要乘以轮数</strong>。</p>
+
+<h3>判断二:行级 diff 是地基,必须先做</h3>
+<p>现在 <code>fingerprint(rows)</code> 是整个 rows 数组的整体哈希,只能回答「变了没」,
+回答不了「哪行变了」。这一条同时卡住三件事:</p>
+<div class="table-wrap">
+<table>
+    <thead><tr><th>想要的能力</th><th>为什么被卡住</th></tr></thead>
+    <tbody>
+        <tr><td>只对<strong>新增行</strong>下钻详情页</td><td>不知道哪行是新增的,只能全量重抓</td></tr>
+        <tr><td>变化记录写清「从 355.51 变成 114.35」</td><td>只记整页快照,要看变了啥得人工比对两行 jsonl</td></tr>
+        <tr><td>「金额 &gt; 1000 的新订单出现时通知我」</td><td>条件表达式没有作用对象</td></tr>
+    </tbody>
+</table>
+</div>
+<p>需指定<strong>行键 <code>rowKey</code></strong>(订单号、详情链接这类);不填则退化为整行内容哈希 ——
+认得出增删,认不出「同一行的值变了」。<strong>先做数量和翻页而不做 rowKey,是给没有地基的房子加层。</strong></p>
+
+<h3>判断三:深度必须差分驱动,不能全量</h3>
+<pre><code>全量下钻:100 项 × 每轮都开详情页 = 每轮 100 次导航,单轮耗时必然超过间隔
+差分下钻:稳态 0 次;来了 1 条新订单 → 1 次</code></pre>
+<p>代价曲线完全不同。而且这个数据结构<strong>项目里已经有了</strong> ——
+<code>resume-store.ts</code> 就是「以详情链接为键,存详情侧结果 + 抓取结论」,形状与监听的下钻缓存一致。
+<strong>复用,不新造。</strong></p>
+
+<h2>三、资源模型:窗口是租来的,不是任务的财产</h2>
+
+<p>任务只在 tick 的那几秒需要窗口,两次 tick 之间它什么都不需要。
+所以正确模型是<strong>窗口池 + 租约</strong>,任务按到点时间排队借用。</p>
+
+<h3>三态,而非两态</h3>
+<div class="table-wrap">
+<table>
+    <thead><tr><th>状态</th><th>占用</th><th>回到可用要付什么</th></tr></thead>
+    <tbody>
+        <tr><td><strong>活跃</strong></td><td>完整页面内存</td><td>—</td></tr>
+        <tr><td><strong>空转</strong>(导航到 <code>about:blank</code>)</td><td>只剩近乎空的 renderer</td><td>一次 <code>goto</code></td></tr>
+        <tr><td><strong>释放</strong>(<code>Target.closeTarget</code>)</td><td>零(任务栏图标也消失)</td><td>createTarget + goto + 最小化 + 焦点模拟</td></tr>
+    </tbody>
+</table>
+</div>
+<div class="box">
+    <p>关键:<strong>空转态的重建成本 = 一次 goto,而 <code>refresh: reload</code> 的任务本来每轮就要付这个 goto</strong>。
+    对这类任务,从活跃降到空转是<strong>净赚、零损失</strong> —— 页面内存全部归还,重建不额外花一分钱。</p>
+    <p>所以策略是:tick 一结束<strong>无条件</strong>降空转;只有槽位真不够、或下次到点还很远,才真正 closeTarget。</p>
+</div>
+
+<h3>置换算法:这里能做到理论最优</h3>
+<p>一般缓存置换要用 LRU <strong>猜</strong>未来。但这里未来是<strong>已知的</strong> —— 每个任务的间隔固定,
+下次到点时间算得出来。直接按「下次到点时间最远」置换,这就是 <strong>Belady 最优置换</strong>。
+真实系统里几乎没机会用上它,这里刚好可以。</p>
+
+<h3>释放判据不是「没在用」,而是「闲置时长 &gt; 重建成本」</h3>
+<p>任务间隔 10 秒而重建要 3 秒时,立刻释放等于把 30% 的时间烧在重建上。故:</p>
+<ul>
+    <li>tick 结束 → <strong>立刻降空转</strong>(无成本,无条件做)</li>
+    <li>下次到点 &gt; 阈值 → 才真正释放</li>
+</ul>
+<p>阈值<strong>不拍脑袋</strong>:启动时实测一次 createTarget→可提取的真实耗时,取其若干倍,并把实测值打进日志供调优。</p>
+
+<h2>四、什么样的任务不能被回收</h2>
+
+<p>直觉答案是「<code>refresh: none</code> 的不能回收」,但那是把<strong>信号当成了判据</strong>。真正的判据是:</p>
+<div class="box">
+    <p><strong>页面当前的状态,能不能只凭 URL 重建出来?</strong></p>
+</div>
+
+<h3>不可重建的四类(释放 = 丢数据)</h3>
+<ol>
+    <li><strong>累积型页面</strong> —— 实时告警流 / 交易滚动 / 聊天工单,靠推送 append。
+        开着 10 分钟攒了 50 条,释放后重新 goto 只拿得到服务端首屏的 20 条,
+        中间那 5 分钟<strong>服务端接口里根本查不到</strong>(那是推送流,不是可分页历史)。<strong>永久丢失</strong>。</li>
+    <li><strong>瞬时事件</strong> —— 风控验证弹窗 / 新订单气泡 / 库存变动提示,出现几秒即消失。不在场就是不在场。</li>
+    <li><strong>页面内状态不在 URL 里</strong> —— 筛选条件、tab、折叠区、虚拟列表的滚动懒加载。
+        重新 goto 回到默认视图,选择器直接落空 → <strong>表现为 0 行</strong>,而 0 行与「无变化」在指纹上无区别。</li>
+    <li><strong>重建本身就是用户想避免的事</strong> —— <code>refresh: none</code> 的文档注释写着「更省资源、<strong>更不易触发风控</strong>」。
+        释放再重建,等于把用户明确规避的东西又加回来。</li>
+</ol>
+
+<h3>工程决策:默认不回收,但给显式开关</h3>
+<p>程序<strong>判断不了</strong>「状态可否从 URL 重建」——那需要理解业务语义。而猜错的代价差了几个数量级:</p>
+<div class="table-wrap">
+<table>
+    <thead><tr><th>猜错方向</th><th>后果</th></tr></thead>
+    <tbody>
+        <tr><td>猜「可回收」,实际不可</td><td class="no">静默丢数据。且表现为「行数变少」或「0 行」,<strong>在 diff 里看起来像一次正常变化</strong>,用户无从察觉</td></tr>
+        <tr><td>猜「不可回收」,实际可以</td><td>多占一个窗口</td></tr>
+    </tbody>
+</table>
+</div>
+<p>故任务增加 <code>allowRecycle</code> 字段:</p>
+<ul>
+    <li><code>refresh: reload</code> → 自动 <code>true</code>(本来每轮重建,回收零损失)</li>
+    <li><code>refresh: none</code> → 缺省 <code>false</code>,<strong>允许用户手动打开</strong>;
+        UI 写清:「仅当此页刷新后内容不变时才勾选;累积型 / 推送型页面勾了会丢数据」</li>
+</ul>
+<p>把判断权交给唯一知道答案的人,同时把不安全的一侧设为缺省。</p>
+
+<h2>五、模块拆分</h2>
+
+<div class="box warn">
+    <p><strong>第一原则:把现有 4 个 verify 脚本当回归网,一字不改。</strong></p>
+    <p><code>verify-passive-watcher</code> / <code>verify-watch-download</code> / <code>verify-watcher-focus-scope</code> / <code>verify-watch-ipc</code>
+    覆盖的正是本模块最贵的几条实测结论(焦点模拟 target 级、下载不外溢、用户页零影响、三类异常收尾),
+    <strong>也正是重构里最容易被悄悄改坏的部分</strong>。它们直接 <code>new PassiveWatcher({...})</code>,
+    因此该类<strong>保留为门面</strong>,构造签名与行为不动;「那 4 个脚本原样全过」就是纯重构的验收判据。</p>
+</div>
+
+<div class="table-wrap">
+<table>
+    <thead><tr><th>新模块</th><th>职责</th><th>关键点</th></tr></thead>
+    <tbody>
+        <tr><td><code>core/watch-host.ts</code></td><td>provider 启动、<code>connectOverCDP</code>、默认 context、disconnected</td>
+            <td><strong>每浏览器一个</strong>,引用计数;N 个任务只连一次,AdsPower 那个 ≥1s 限速接口也只调一次</td></tr>
+        <tr><td><code>core/window-pool.ts</code></td><td>三态窗口池:借 / 还 / 降级 / 置换</td>
+            <td><strong>完全不知道「任务」是什么</strong>,只管槽位与租约 —— 因此可单独测</td></tr>
+        <tr><td><code>core/watch-task.ts</code></td><td>借窗 → goto → extract → diff → 落盘 → 还窗</td>
+            <td>持有该任务的 diff 状态与输出目录</td></tr>
+        <tr><td><code>core/watch-scheduler.ts</code></td><td>按 nextDue 排队、限并发 tick</td>
+            <td>避免多任务同时到点造成尖峰</td></tr>
+        <tr><td><code>core/row-diff.ts</code></td><td>行级 diff(纯函数)</td><td>离线可测,零运行时风险</td></tr>
+        <tr><td><code>storage/watch-task-store.ts</code></td><td><code>watch-tasks.json</code> 读写</td>
+            <td>走 <code>json-config.ts</code> 骨架,落 <code>dataRoot/config/</code>,符合「运行时配置统一收于 config/」</td></tr>
+    </tbody>
+</table>
+</div>
+
+<h2>六、分步实施</h2>
+
+<ol class="steps">
+    <li><strong>落文档</strong> —— 本文件 + CLAUDE.md 文档地图一行指针 + 开发计划.md 条目。</li>
+    <li><strong>行级 diff</strong>(纯函数,不碰运行时)——
+        <code>diffRows(prev, next, rowKey?)</code> → <code>{added, removed, changed:[{key, field, from, to}]}</code>。
+        jsonl <strong>向后兼容</strong>:<code>rows</code> 全量快照保留,只<strong>新增</strong> <code>diff</code> 字段,旧记录照常能读。
+        配 <code>verify-row-diff.mjs</code> 离线。</li>
+    <li><strong>0 行告警</strong> —— 现在 <code>采集完成(0 行,无变化)</code> 与健康轮次同措辞。
+        措辞要准:list 模式 0 行<strong>可能是合法的</strong>(列表真空了),故写「0 行;若目标页确有数据,多半是选择器没命中」,
+        且<strong>连续多轮 0 行</strong>才升级为醒目告警。需改 renderer + rebuild + 重启应用。</li>
+    <li><strong>拆内核,行为不变</strong> —— 抽出 host / pool / task,<code>PassiveWatcher</code> 变门面。
+        <strong>不加任何新能力</strong>,验收 = 那 4 个脚本原样全过。</li>
+    <li><strong>窗口池三态 + 回收</strong> —— 状态机、租约引用计数、Belady 置换、闲置阈值自适应。
+        四个坑一次处理:下载捕获期间打 busy 标记不可回收 · <code>beforeunload</code> 自动 dismiss ·
+        用户关掉池化窗口只让槽位失效<strong>不停任务</strong> · 租约竞态用引用计数而非状态位。
+        新增 <code>verify-window-pool.mjs</code>。</li>
+    <li><strong>多任务</strong> —— <code>watch-tasks.json</code> + scheduler + 每任务独立输出目录
+        (<code>watch/&lt;任务id&gt;/</code>,下载子目录也隔离,否则跨任务 dedupe 撞名)。
+        <code>activeWatcher</code> 换成 <code>WatchManager</code>,IPC 扩为增删改查 + 起停,
+        <strong>保留现有三个 handler 语义映射到「默认任务」</strong>让 <code>verify-watch-ipc</code> 继续过。UI 改任务列表。</li>
+    <li><strong>深度</strong> —— <code>maxPages</code>(缺省 1)+ 差分下钻(只对 <code>diff.added/changed</code> 的行开详情页,
+        <strong>借同一槽位</strong>不额外开窗,复用 <code>resume-store</code> 形状)。
+        加<strong>单轮耗时预算</strong>:超了停止本轮下钻并<strong>明确告警说明这轮没钻完</strong> ——
+        限制的是「做多少工作」而非「丢多少数据」,且必须说出来。</li>
+    <li><strong>出口</strong> —— 变化触发 hooks 复用 <code>hooks-dispatcher.ts</code>;
+        告警条件复用 <code>expr-eval.ts</code> 已有的 when 引擎。<strong>两个都不新造。</strong></li>
+</ol>
+
+<div class="box danger">
+    <p><strong>前置门槛:第 5 步之前必须先补 <code>verify-watch-multi.mjs</code></strong>,
+    钉死那条<strong>至今没验证</strong>的边界(见 <code>开发计划.md</code>):
+    多 target 各自的焦点模拟互不干扰 · 用户页全程不降频 · 收尾只关自己那几扇窗。
+    共享连接的方案其实<strong>降低</strong>了这个风险(从 N 条连接回到 1 条),但没验过就是没验过,不能带着它往上盖。</p>
+</div>
+
+<h2>七、完成后的形态</h2>
+
+<h3>面板</h3>
+<pre><code>👁 旁路监听                                    [+ 新建任务]
+● 1epin 订单       5 分钟   第 47 轮 · 3 次变化 · 240 行
+● 店铺B 订单       5 分钟   第 47 轮 · 无变化 · 88 行
+◐ 风控告警流       30 秒    常驻窗口 · 第 812 轮
+○ 店铺C 库存       1 小时   下次 42 分钟后
+⚠ 店铺D 订单       5 分钟   连续 3 轮 0 行 —— 选择器可能已失效
+────────────────────────────────────────
+槽位 2/2 使用中(店铺B · 店铺C) · 常驻 1 · 空闲 5 个任务未占窗口</code></pre>
+<p>最后一行是关键 —— <strong>能一眼看出资源花在哪</strong>,而不是对着任务栏一堆图标猜。</p>
+
+<h3>运行节奏</h3>
+<ul>
+    <li>连接<strong>只建一次</strong>;推送型任务立刻开窗常驻,其余<strong>一个窗口都不开</strong></li>
+    <li>到点 → 借槽位 → 建窗 → 最小化 → 开焦点模拟 → goto → 采集 → <strong>立刻降 <code>about:blank</code> 归还</strong></li>
+    <li>下次到点超过闲置阈值 → 真正 closeTarget,任务栏图标消失</li>
+    <li>两个任务同时到点 → 排队,最多 K 个并发,无瞬时尖峰</li>
+</ul>
+
+<h3>变化时</h3>
+<pre><code>第 47 轮 · 1epin 订单
+  ├ 列表采到 240 行
+  ├ diff: 新增 1 行 (T10241)、T10001 金额 355.51 → 114.35
+  ├ 下钻:只对这 2 行开详情页(借同一槽位,不额外开窗)
+  ├ 落盘 watch/1epin-订单/watch-….jsonl
+  └ 触发 hook → 桌面通知 / webhook</code></pre>
+<p><strong>没变化的轮次,详情页打开 0 次。</strong></p>
+
+<h3>异常表现</h3>
+<div class="table-wrap">
+<table>
+    <thead><tr><th>情况</th><th>表现</th></tr></thead>
+    <tbody>
+        <tr><td>某任务登录失效</td><td><strong>只有那一条</strong>标黄,其余照跑</td></tr>
+        <tr><td>用户手动关掉池化窗口</td><td>槽位失效,下轮自己重建,<strong>任务不停</strong>(用户本来也不知道那窗口是谁的)</td></tr>
+        <tr><td>用户手动关掉常驻窗口</td><td>视为「不想监听这个了」,只停那一个任务</td></tr>
+        <tr><td>整个浏览器 / 环境被关</td><td>全部停止,一条明确提示说清原因</td></tr>
+        <tr><td>选择器失效</td><td>连续 0 行 → 列表里那条标 ⚠️,不再伪装成「无变化」</td></tr>
+        <tr><td>应用重启</td><td>任务配置都在(<code>watch-tasks.json</code>),可一键全部启动</td></tr>
+    </tbody>
+</table>
+</div>
+
+<h3>资源账</h3>
+<pre><code>8 个任务(1 常驻 + 7 池化),槽位 K=2:
+  实际常驻窗口数 = 1
+  到点瞬间峰值   = 3(1 常驻 + 2 槽位)
+  与任务数无关 —— 加到 20 个任务,峰值还是 3</code></pre>
+<p><strong>槽位预算是全局的</strong>,跨浏览器环境共享 —— 同时监听两个 AdsPower 环境是两条连接,
+但仍抢同一份槽位预算,因为顶不住的是这台机器,不是某个浏览器。</p>
+
+<h2>八、明确不做</h2>
+<ul>
+    <li><strong>不搬请求拦截 / JS Hook 进来</strong> —— 那是全局改写,跑在用户正在用的浏览器上有污染风险,
+        且会把监听变成第二个回放引擎。</li>
+    <li><strong><code>list-action</code> 保持禁止</strong> —— 每轮把列表逐项点一遍,盯 10 轮就是点 10 遍;
+        多任务下放大为 N 任务 × M 轮。该模式在监听语境下几乎不存在正确用法。</li>
+    <li><strong>不做无头 / 离屏</strong> —— 用户登录态就在这个浏览器里,离开它就得重新登录,反而更打扰人。</li>
+</ul>
+
+<h2>九、不变的底线</h2>
+<p>以下为本模块立身之本,本次扩展<strong>一个字不动</strong>:</p>
+<ul>
+    <li><code>noDefaults: true</code> —— 防止 Playwright 把<strong>用户自己的下载</strong>劫持到我们的目录</li>
+    <li>target 级 <code>Emulation.setFocusEmulationEnabled</code> —— 只给自己的窗口开,用户页纹丝不动</li>
+    <li>收尾只关<strong>自己开的 target</strong>,<strong>永不调用 provider 的 <code>stop()</code></strong> —— 浏览器是用户的</li>
+    <li>只接管<strong>已经打开</strong>的浏览器,永不替用户启动、永不替用户关闭</li>
+    <li>用户自己的标签页:不导航、不抢焦点、不劫持下载</li>
+</ul>
+
+<footer>
+    旁路监听扩展设计 · 2026-08-31 · 设计稿,尚未实施。
+    实现现状与待办以 <code>开发计划.md</code> 为准;逐次变更见 <code>git log</code>。
+</footer>
+
+</main>
+</body>
+</html>
