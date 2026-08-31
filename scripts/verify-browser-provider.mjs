@@ -8,7 +8,7 @@
 //   ⑥ adspower:URL 拼装(含 open_tabs=1 与 user_id 转义)、code!=0 解析、ws 缺失、closeOnFinish 开关、
 //      限速(两次调用间隔 ≥ 1s)、连不上时的中文提示
 //   ⑦ 接口密钥:填了才发 Authorization: Bearer,空/全空白不发头;401/403 按「填没填密钥」给不同的下一步
-//   ⑧ 跨机接管:接口在远程机但调试端点指回环 → 提前拦下 + 自动关闭已启动的环境
+//   ⑧ 跨机接管:先锁「哪算另一台机器」的判据(本机局域网 IP 不算),再验远程时提前拦下 + 自动归还环境
 //   ⑨ 配置归一:launchMode 白名单(脏值一律回退 builtin)、旧配置零回归、external 逐字段回退
 // 用法:npm run build && node scripts/verify-browser-provider.mjs
 import { createRequire } from 'node:module';
@@ -25,7 +25,7 @@ const {
     startExternalBrowser,
 } = require('../dist/core/browser-providers/index.js');
 const { normalizeCdpEndpoint } = require('../dist/core/browser-providers/manual.js');
-const { resolveApiBase, discoverApiBaseFromFile, ADSPOWER_DEFAULT_API_BASE } = require('../dist/core/browser-providers/adspower.js');
+const { resolveApiBase, discoverApiBaseFromFile, ADSPOWER_DEFAULT_API_BASE, isThisMachine } = require('../dist/core/browser-providers/adspower.js');
 const { loadBrowserConfig } = require('../dist/storage/browser-config-store.js');
 
 let failed = false;
@@ -52,8 +52,12 @@ const cfgOf = (o) => Object.assign(
 
 console.log('—— ① 注册表 ——');
 const builtin = listBrowserProviders();
-check(builtin.length === 2, '内置提供方 2 个(实际 ' + builtin.length + ':' + builtin.map((p) => p.name).join(',') + ')');
-check(!!getBrowserProvider('manual') && !!getBrowserProvider('adspower'), 'manual / adspower 均可按名取到');
+const wantNames = ['manual', 'adspower', 'adspower-attach'];
+check(
+    wantNames.every((n) => builtin.some((p) => p.name === n)) && builtin.length === wantNames.length,
+    '内置提供方 3 个:manual / adspower / adspower-attach(实际 ' + builtin.map((p) => p.name).join(',') + ')'
+);
+check(wantNames.every((n) => !!getBrowserProvider(n)), '三者均可按名取到');
 check(getBrowserProvider('不存在') === null, '未注册的名字取到 null');
 check(builtin.every((p) => typeof p.label === 'string' && p.label.trim()), '每个提供方都有中文展示名(UI 下拉用)');
 
@@ -220,36 +224,81 @@ check(hits[0].auth === undefined, '未填密钥时不发该头(空 Bearer 可能
 
 // 跨机接管:接口在远程机、但它返回的调试端点指向回环 = 注定接管不了。
 // 必须**提前拦下并把环境关掉**——否则对方机器上留一个开着的浏览器,且同一环境下次启动会因「已在运行」失败。
-// 用 127.0.0.2 冒充「另一台机器」:它同属回环段(本机可达、不暴露到网络),但字面量不是
-// 127.0.0.1,故 isLoopbackBase 判为非回环——正好触发跨机检测,且不依赖本机真实网卡 IP。
-const crossHits = [];
-const crossApi = http.createServer((req, res) => {
-    crossHits.push(req.url);
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    if (req.url.indexOf('/api/v1/browser/stop') === 0) {
-        res.end('{"code":0,"msg":"success"}');
-        return;
-    }
-    res.end(
-        JSON.stringify({
-            code: 0,
-            msg: 'success',
-            data: { ws: { puppeteer: 'ws://127.0.0.1:52396/devtools/browser/abc' }, debug_port: '52396' },
-        })
-    );
-});
-await new Promise((r) => crossApi.listen(0, '127.0.0.2', r));
-const crossBase = 'http://127.0.0.2:' + crossApi.address().port;
-await expectThrow(
-    () => startExternalBrowser(cfgOf({ provider: 'adspower', apiBase: crossBase, profileId: 'k1' })),
-    '无法接管',
-    '远程接口 + 回环调试端点 → 提前拦下并解释根因'
+//
+// ⚠️ 「哪算另一台机器」的判据必须先锁死:曾经只认字面 127.0.0.1,于是用户填**本机的局域网 IP**
+// (192.168.x.x)也被判成远程 —— 环境刚起好就被关掉并报错。故先做判定表,再做行为验证。
+console.log('  · 判定:哪些地址算「这台机器」');
+const ownIps = [];
+for (const list of Object.values(os.networkInterfaces())) {
+    for (const ni of list || []) if (ni.address) ownIps.push(ni.address);
+}
+check(
+    ownIps.every((ip) => isThisMachine('http://' + (ip.includes(':') ? '[' + ip + ']' : ip) + ':50325')),
+    '本机每块网卡的地址都算本机(共 ' + ownIps.length + ' 个,含局域网 IP —— 正是曾被误判的那类填法)'
 );
 check(
-    crossHits.some((u) => u.indexOf('/api/v1/browser/stop') === 0),
-    '拦下时把已启动的环境关掉(不在对方机器上留残留浏览器)'
+    ['http://127.0.0.1:1', 'http://127.0.0.2:1', 'http://localhost:1', 'http://[::1]:1', 'http://local.adspower.net:1'].every(
+        (u) => isThisMachine(u)
+    ),
+    '整个回环段 / localhost / ::1 / 官方域名均算本机'
 );
-crossApi.close();
+check(isThisMachine('http://' + os.hostname() + ':1'), '本机主机名算本机');
+check(
+    !isThisMachine('http://192.0.2.7:50325') && !isThisMachine('http://203.0.113.9:50325'),
+    '文档保留网段(TEST-NET,必不属于任何本机网卡)判为远程'
+);
+
+console.log('  · 行为:真远程 → 拦下 + 归还环境');
+// 用 TEST-NET-1(192.0.2.0/24)冒充另一台机器:它是文档保留段,永远不会撞上本机地址;
+// 网络本身不通,故把 fetch 换成桩 —— 这样自检仍是纯离线的。
+const remoteHits = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url) => {
+    const u = String(url);
+    remoteHits.push(u);
+    const body =
+        u.indexOf('/api/v1/browser/stop') >= 0
+            ? { code: 0, msg: 'success', data: {} }
+            : {
+                  code: 0,
+                  msg: 'success',
+                  data: { ws: { puppeteer: 'ws://127.0.0.1:52396/devtools/browser/abc' }, debug_port: '52396' },
+              };
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+};
+try {
+    await expectThrow(
+        () => startExternalBrowser(cfgOf({ provider: 'adspower', apiBase: 'http://192.0.2.7:50325', profileId: 'k1' })),
+        '无法接管',
+        '远程接口 + 回环调试端点 → 提前拦下并解释根因'
+    );
+    check(
+        remoteHits.some((u) => u.indexOf('/api/v1/browser/stop') >= 0),
+        '拦下时把已启动的环境关掉(不在对方机器上留残留浏览器)'
+    );
+
+    // 反向用例:同样返回回环调试端点,但接口地址是**本机的局域网 IP**。那就是这台机器上的环境,
+    // 接管完全成立 —— 既不许拦,更不许把用户的环境关掉。
+    const lanIp = ownIps.find((ip) => ip.includes('.') && !ip.startsWith('127.'));
+    if (lanIp) {
+        remoteHits.length = 0;
+        const localLaunched = await startExternalBrowser(
+            cfgOf({ provider: 'adspower', apiBase: 'http://' + lanIp + ':50325', profileId: 'k1' })
+        );
+        check(
+            localLaunched.wsEndpoint === 'ws://127.0.0.1:52396/devtools/browser/abc',
+            '接口填本机局域网 IP(' + lanIp + ')时照常接管,不再误判成跨机'
+        );
+        check(
+            !remoteHits.some((u) => u.indexOf('/api/v1/browser/stop') >= 0),
+            '这种情况不许顺手关环境(误判当初正是这样把用户刚起的环境关掉的)'
+        );
+    } else {
+        console.log('  ⊘ 本机没有非回环 IPv4,跳过「局域网 IP 不误判」用例');
+    }
+} finally {
+    globalThis.fetch = realFetch;
+}
 
 mockMode = '401';
 await expectThrow(() => startExternalBrowser(adsCfg()), '已开启「安全验证」', '401 且未填密钥 → 指出要去取 API Key');

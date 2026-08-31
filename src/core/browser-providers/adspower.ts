@@ -81,11 +81,25 @@ interface StartData {
     debug_port?: string;
 }
 
-/** 填的地址是不是指向本机(回环)。非回环 = 用户在试图连另一台机器,失败原因与本地场景完全不同 */
-function isLoopbackBase(apiBase: string): boolean {
+/**
+ * 填的地址是不是指向**这台机器**。不是 = 用户在试图连另一台机器,失败原因与本地场景完全不同。
+ * ⚠️ 不能只认字面回环:很多人习惯填本机的局域网 IP(如 192.168.1.84),那仍旧是这台机器、
+ * 接管完全成立。只认 127.0.0.1/localhost 会把这种填法误判成远程,进而把刚起好的环境关掉并报错。
+ * 故这里把本机所有网卡地址(局域网 IP、VPN 虚拟网卡等)与主机名一并算作本机。
+ */
+export function isThisMachine(apiBase: string): boolean {
     try {
-        const host = new URL(apiBase).hostname.toLowerCase();
-        return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host.startsWith('local.adspower.');
+        const host = new URL(apiBase).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        if (host === 'localhost' || host === '::1' || /^127\./.test(host)) return true;
+        if (host.startsWith('local.adspower.')) return true;
+        if (host === os.hostname().toLowerCase()) return true;
+        for (const list of Object.values(os.networkInterfaces())) {
+            for (const ni of list ?? []) {
+                // IPv6 链路本地地址带 %网卡 后缀,比对前剥掉
+                if ((ni.address || '').toLowerCase().replace(/%.*$/, '') === host) return true;
+            }
+        }
+        return false;
     } catch {
         return true; // 解析不了就按本地处置(提示更常用)
     }
@@ -99,7 +113,7 @@ function isLoopbackBase(apiBase: string): boolean {
  */
 function describeConnError(apiBase: string, err: unknown): string {
     const msg = err instanceof Error ? err.message : String(err);
-    if (!isLoopbackBase(apiBase)) {
+    if (!isThisMachine(apiBase)) {
         return (
             `连不上 AdsPower 本地 API(${apiBase}):${msg}。` +
             '看地址是想连**另一台机器**。接口本身是对局域网开放的(实测监听 0.0.0.0),' +
@@ -257,7 +271,7 @@ const adsPowerProvider: BrowserProvider = {
         // 原始网络错误,看不出根因,故在这里提前拦下并说清楚。
         // 注意此时环境**已经起来了**:必须先把它关掉再抛错——否则对方机器上会留一个开着的浏览器,
         // 且下次启动同一环境会因「已在运行」而失败(调用方的 finally 拿不到句柄,指望不上)。
-        if (!isLoopbackBase(apiBase) && /^wss?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)[:/]/i.test(ws)) {
+        if (!isThisMachine(apiBase) && /^wss?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)[:/]/i.test(ws)) {
             await serialize(() =>
                 call(apiBase, `/api/v1/browser/stop?user_id=${encodeURIComponent(profileId)}`, apiKey)
             ).catch(() => undefined);

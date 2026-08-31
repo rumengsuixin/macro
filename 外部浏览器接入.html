@@ -329,6 +329,10 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=D:\my-profile</code></pr
 
 <p><strong>结论：不成立。</strong>但卡点不在「接口能不能远程访问」——那一关实测是通的——而在拿到环境之后<strong>接管不了浏览器</strong>。下面是实测数据。</p>
 
+<div class="box warn">
+    <p><strong>先分清「远程」指的是什么。</strong>接口地址填<strong>本机的局域网 IP</strong>（如 <code>http://192.168.1.84:50325</code>，而 192.168.1.84 正是这台机器）<strong>不算远程</strong>——AdsPower 就在本机，它返回的 <code>ws://127.0.0.1:&lt;端口&gt;</code> 你连得上，接管完全成立。本节说的不成立，只针对 AdsPower <strong>确实装在另一台机器</strong>的情形。</p>
+</div>
+
 <h3>实测：三道坎</h3>
 
 <div class="table-wrap">
