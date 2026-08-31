@@ -254,6 +254,7 @@ interface ElectronAPI {
         refresh?: 'reload' | 'none';
         external: unknown;
         downloadPattern?: string;
+        rowKey?: string;
     }): Promise<{ ok: boolean; error?: string }>;
     stopWatch(): Promise<{ ok: boolean }>;
     watchStatus(): Promise<WatchStatusView | null>;

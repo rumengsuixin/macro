@@ -41,6 +41,8 @@ export interface WatchStartInput {
     refresh?: WatchOptions['refresh'];
     external: WatchOptions['external'];
     downloadPattern?: string;
+    /** 行键字段名:用哪个字段认「同一行」,从而识别出改值;留空只认得出增删 */
+    rowKey?: string;
 }
 
 /** 回放暂停事件:主进程在执行到 pause 步骤时推送 */

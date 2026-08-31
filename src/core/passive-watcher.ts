@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ExtractConfig, ExternalBrowserConfig, ExtractRow } from './macro-types';
 import { extract } from './extractor';
+import { diffRows, describeDiff, type RowDiff } from './row-diff';
 import { startExternalBrowser } from './browser-providers';
 import { logInfo, logError } from './logger';
 
@@ -45,6 +46,12 @@ export interface WatchOptions {
     url: string;
     /** 提取规则,与宏里用的是同一套(直接复用 extractor,不另造一套采集逻辑) */
     extract: ExtractConfig;
+    /**
+     * 行键字段名(可选):用哪个字段认「这是同一行」,从而识别出「同一行的值变了」。
+     * 该填**稳定标识**(订单号、详情链接);留空则退化成整行内容哈希 —— 只认得出增删。
+     * 填成每轮都变的字段(如「更新时间」)会让每行的键每轮都不同,diff 反而全是增删,详见 row-diff.ts。
+     */
+    rowKey?: string;
     /** 轮询间隔(毫秒)。低于 1000 会被抬到 1000——盯得太紧既无意义又像攻击 */
     intervalMs: number;
     /** 每轮采集前的刷新方式 */
@@ -55,8 +62,13 @@ export interface WatchOptions {
     timeoutMs?: number;
     /** 每轮采集完都回调(无论有没有变化) */
     onSnapshot?: (info: { at: string; rows: ExtractRow[]; changed: boolean }) => void;
-    /** 仅在数据发生变化时回调 */
-    onChange?: (info: { at: string; rows: ExtractRow[]; previous: ExtractRow[] | null }) => void;
+    /** 仅在数据发生变化时回调。`diff` 给出「哪行哪个字段从什么变成什么」,首轮基线时为 null */
+    onChange?: (info: {
+        at: string;
+        rows: ExtractRow[];
+        previous: ExtractRow[] | null;
+        diff: RowDiff | null;
+    }) => void;
     /**
      * 下载捕获(可选)。不配 = 完全不碰下载。
      *
@@ -422,9 +434,25 @@ export class PassiveWatcher {
 
             if (changed) {
                 this.status.changes++;
-                logInfo(`旁路监听:第 ${this.status.rounds} 轮检测到数据变化(${rows.length} 行)。`);
-                this.appendOut({ at, kind: 'change', rows, previousRowCount: this.lastPrint?.length ?? 0 });
-                this.opts.onChange?.({ at, rows, previous: this.lastPrint });
+                // 整体指纹只说明「变了」;行级 diff 才说得出变在哪 —— 也是「整批丢失」与
+                // 「真有变化」的唯一区分手段(两者在指纹上完全一样)。见 row-diff.ts 开头。
+                const diff = diffRows(this.lastPrint ?? [], rows, this.opts.rowKey);
+                logInfo(`旁路监听:第 ${this.status.rounds} 轮检测到数据变化 —— ${describeDiff(diff)}`);
+                if (diff.massRemoval) {
+                    logError(
+                        `旁路监听:第 ${this.status.rounds} 轮疑似批量丢失(${this.lastPrint?.length ?? 0} 行 → ${rows.length} 行,无新增无改值),` +
+                            '请确认页面是否正常加载、登录态是否仍有效。'
+                    );
+                }
+                // rows 全量快照保留(旧记录格式不变、老工具照常能读),diff 是**新增**字段。
+                this.appendOut({
+                    at,
+                    kind: 'change',
+                    rows,
+                    previousRowCount: this.lastPrint?.length ?? 0,
+                    diff,
+                });
+                this.opts.onChange?.({ at, rows, previous: this.lastPrint, diff });
             } else if (isFirst) {
                 logInfo(`旁路监听:已取得基线数据(${rows.length} 行)。`);
                 this.appendOut({ at, kind: 'baseline', rows });

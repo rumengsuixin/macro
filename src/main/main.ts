@@ -698,6 +698,8 @@ function registerIpc(): void {
                 external: WatchOptions['external'];
                 /** 下载捕获的地址通配;留空 = 不碰下载 */
                 downloadPattern?: string;
+                /** 行键字段名;留空 = 退化成整行内容哈希,只认得出增删 */
+                rowKey?: string;
             }
         ): Promise<{ ok: boolean; error?: string }> => {
             if (activeWatcher) {
@@ -711,6 +713,7 @@ function registerIpc(): void {
                 extract: opts.extract,
                 intervalMs: opts.intervalMs,
                 refresh: opts.refresh,
+                rowKey: opts.rowKey,
                 outFile: path.join(watchDir, `watch-${stamp}.jsonl`),
                 // 目录固定在 watch/downloads 下,不让用户填路径:填错路径是穿越与误写的第一来源,
                 // 而这里没有任何需要用户自定目录的理由(面板上有「打开目录」)。
