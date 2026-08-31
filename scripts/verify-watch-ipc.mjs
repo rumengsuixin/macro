@@ -1,0 +1,89 @@
+// 旁路监听 IPC 接线自检(离线,纯静态比对)。
+//
+// 这条链路有四段:主进程 handle → preload invoke → ElectronAPI 类型 → 渲染层调用。
+// 其中**频道名是字符串**,任意一段拼错都不会编译报错,只会在运行时静默变成「点了没反应」——
+// 这正是类型检查覆盖不到、又最容易在改名时漏改的地方,所以单独立一条检查把四段钉在一起。
+//
+// 顺带钉住四条安全底线。它们不是风格问题:任何一条被改掉,程序就会在**用户正在用的浏览器**里越界。
+import fs from 'node:fs';
+
+const main = fs.readFileSync('src/main/main.ts', 'utf-8');
+const preload = fs.readFileSync('src/main/preload.ts', 'utf-8');
+const renderer = fs.readFileSync('src/renderer/renderer.ts', 'utf-8');
+const html = fs.readFileSync('src/renderer/index.html', 'utf-8');
+const watcher = fs.readFileSync('src/core/passive-watcher.ts', 'utf-8');
+
+let pass = 0;
+let fail = 0;
+const check = (ok, label, extra) => {
+    console.log('  ' + (ok ? '✔' : '✘') + ' ' + label + (extra ? ' —— ' + extra : ''));
+    if (ok) pass++;
+    else fail++;
+};
+
+// 频道名 → 渲染层暴露的方法名
+const CHANNELS = {
+    'watch-start': 'startWatch',
+    'watch-stop': 'stopWatch',
+    'watch-status': 'watchStatus',
+    'open-watch-dir': 'openWatchDir',
+};
+const PUSH_CHANNEL = 'watch-update';
+
+// handle 的参数常常换行写(长签名),所以用正则容忍空白,不能拿字面串去 includes
+const handles = (src, ch) => new RegExp("ipcMain\\.handle\\(\\s*'" + ch + "'").test(src);
+const invokes = (src, ch) => new RegExp("ipcRenderer\\.invoke\\(\\s*'" + ch + "'").test(src);
+
+console.log('【一】请求/响应频道四段对齐');
+for (const [ch, method] of Object.entries(CHANNELS)) {
+    const inMain = handles(main, ch);
+    const inPreload = invokes(preload, ch);
+    const inApiType = new RegExp('\\b' + method + '\\s*\\(').test(renderer);
+    const called = renderer.includes(`window.electronAPI.${method}(`);
+    check(
+        inMain && inPreload && inApiType && called,
+        ch + ' → ' + method,
+        [
+            inMain ? '' : '主进程缺 handle',
+            inPreload ? '' : 'preload 缺 invoke',
+            inApiType ? '' : '渲染层类型缺声明',
+            called ? '' : '渲染层没调用',
+        ]
+            .filter(Boolean)
+            .join('、') || '四段齐全'
+    );
+}
+
+console.log('\n【二】推送频道两端对齐');
+check(
+    main.includes(`send('${PUSH_CHANNEL}'`) && preload.includes(`ipcRenderer.on('${PUSH_CHANNEL}'`),
+    PUSH_CHANNEL + ' 主进程推送 ↔ preload 订阅'
+);
+check(renderer.includes('window.electronAPI.onWatchUpdate('), '渲染层订阅了推送');
+
+console.log('\n【三】面板 DOM 元素齐全(byId 找不到会在启动时直接抛错,面板整个起不来)');
+const IDS = [
+    'watch-panel', 'watch-title', 'watch-provider', 'watch-profileid', 'watch-endpoint',
+    'watch-url', 'watch-interval', 'watch-reload', 'watch-extract',
+    'watch-row-profile', 'watch-row-endpoint', 'watch-copy-extract',
+    'watch-start', 'watch-stop', 'watch-open-dir', 'watch-status', 'watch-status-text', 'watch-events',
+];
+const missing = IDS.filter((id) => !html.includes(`id="${id}"`));
+check(missing.length === 0, IDS.length + ' 个元素 id 都在 index.html 里', missing.length ? '缺:' + missing.join('、') : '');
+
+console.log('\n【四】安全底线(改坏了就等于在用户浏览器里乱来)');
+check(watcher.includes('noDefaults: true'), '监听连接用 noDefaults —— 否则会接管用户自己的下载');
+check(watcher.includes('Target.closeTarget'), '收尾用 Target.closeTarget 只关自己那一个窗口');
+// stopFn 是「归还环境」的钩子。接管场景下这个浏览器不是我们启的,连调都不该调 ——
+// 只允许出现「赋值」和「置空」,一旦出现调用形态 stopFn(...) 就是越界。
+check(!/stopFn\s*\(/.test(watcher) && !/stopFn\?\.\(/.test(watcher), '从不调用 provider 的 stop() —— 无权关用户的浏览器');
+check(watcher.includes("windowState: 'minimized'"), '监听窗口最小化 —— 否则会盖住用户窗口,害其被浏览器降频');
+check(watcher.includes('setFocusEmulationEnabled'), '给监听窗口单独开焦点模拟 —— 最小化后不这么做,自己就被降频到没法采集');
+// 只看 ensureDirs 的函数体:watchDir 混进去,就会在只读目录/满盘时让**所有**回放一起失败
+const body = /function ensureDirs\(\)[\s\S]*?\n}/.exec(main)?.[0] || '';
+check(main.includes('const watchDir') && body.length > 0 && !body.includes('watchDir'), 'watch 目录懒建,没混进 ensureDirs()');
+
+console.log('\n────────── 结论 ──────────');
+console.log('  通过 ' + pass + ' 项,失败 ' + fail + ' 项');
+console.log(fail === 0 ? '✔ 旁路监听接线完整。' : '✘ 有断言未通过,见上。');
+process.exit(fail === 0 ? 0 : 1);

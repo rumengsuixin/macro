@@ -126,7 +126,7 @@ const readUser = async () => {
         {
             expression:
                 'JSON.stringify({url:location.href,mark:(document.getElementById("mark")||{}).textContent||"",' +
-                't:window.__t,r:window.__r})',
+                't:window.__t,r:window.__r,vis:document.visibilityState,focus:document.hasFocus()})',
             returnByValue: true,
         },
         SU
@@ -149,7 +149,10 @@ const check = (ok, label, extra) => {
 
 console.log('【基线】监听启动前,先记录用户页的状态');
 const userBefore = await sampleUser(3000);
-console.log('  用户页:' + userBefore.url + ' 定时器 ' + userBefore.t + ' 次,rAF ' + userBefore.r + ' 次\n');
+console.log(
+    '  用户页:' + userBefore.url + ' 定时器 ' + userBefore.t + ' 次,rAF ' + userBefore.r + ' 次,' +
+        'visibility=' + userBefore.vis + '\n'
+);
 
 // ── 启动监听 ──────────────────────────────────────────────────────────
 const snaps = [];
@@ -217,8 +220,19 @@ check(userDuring.mark === userBefore.mark, '⑤b 用户页内容未被改写', J
 //   · 变快 —— 我们给自己开的焦点模拟外溢到了用户页
 //   · 变慢 —— 我们新开的窗口盖住了用户窗口,浏览器把它当遮挡页降频(实测 30 → 3 次)
 // 所以比的是「有没有量级跳变」,不是「等于几」。
+// 同时报 visibilityState:它是「有没有被我们的窗口盖住」的直接证据,
+// 只看 tick 数会把「Chrome 整个窗口被别的程序挡住」误算到我们头上。
 const jump = Math.abs(userDuring.t - userBefore.t) > 15;
-check(!jump, '⑥ 用户页运行速度未被我们改变(不加速也不拖慢)', '定时器 ' + userBefore.t + ' → ' + userDuring.t + ' 次');
+check(
+    !jump,
+    '⑥ 用户页运行速度未被我们改变(不加速也不拖慢)',
+    '定时器 ' + userBefore.t + ' → ' + userDuring.t + ' 次;visibility ' + userBefore.vis + ' → ' + userDuring.vis
+);
+check(
+    userDuring.vis === userBefore.vis,
+    '⑥c 用户页可见性未被我们的窗口改变',
+    userBefore.vis + ' → ' + userDuring.vis
+);
 if (userBefore.t < 15) {
     console.log(
         '      ⚠ 本轮基线本身就处于降频状态(' + userBefore.t + ' 次)—— 说明 Chrome 窗口当时不在系统前台,' +
@@ -246,6 +260,42 @@ try {
 check(browserAlive, '⑦c 用户的浏览器仍然活着(closeOnFinish=true 也没关掉它)');
 const userAfter = await readUser();
 check(userAfter.url === userBefore.url, '⑦d 收尾后用户页依旧原封不动', userAfter.url);
+
+// ── ⑧ 用户中途把整个浏览器关掉 ────────────────────────────────────────
+// 放在最后做,因为它会毁掉这个 Chrome。不处理这条的话,浏览器一没,
+// 后面每一轮都会抛同一个连接错误一直刷,直到用户自己发现并点停止。
+console.log('\n【B 无感】用户中途关掉整个浏览器');
+const errors2 = [];
+const watcher2 = new PassiveWatcher({
+    external: {
+        provider: 'manual',
+        endpoint: 'http://127.0.0.1:' + CDP_PORT,
+        apiBase: '',
+        profileId: '',
+        apiKey: '',
+        closeOnFinish: false,
+    },
+    url: BASE + '/watch',
+    extract: { mode: 'single', fields: [{ name: '值', selector: '#val', type: 'text' }] },
+    intervalMs: 1000,
+    refresh: 'reload',
+    onError: (e) => errors2.push(e),
+});
+await watcher2.start();
+await new Promise((r) => setTimeout(r, 2000));
+check(watcher2.getStatus().running, '⑧ 第二个监听已跑起来(准备拔插头)');
+try {
+    proc.kill();
+} catch {
+    /* ignore */
+}
+await new Promise((r) => setTimeout(r, 4000));
+check(!watcher2.getStatus().running, '⑧b 浏览器一没,监听自己收尾(不再空转刷错)');
+check(
+    errors2.some((e) => e.includes('连接已断开')),
+    '⑧c 给出了「连接已断开」的中文说明',
+    errors2[0] ? errors2[0].slice(0, 40) : '(无)'
+);
 
 console.log('\n────────── 结论 ──────────');
 console.log('  通过 ' + pass + ' 项,失败 ' + fail + ' 项');

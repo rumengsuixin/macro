@@ -130,6 +130,18 @@ export class PassiveWatcher {
 
         // ① noDefaults:见文件头。这是「不干扰用户」的前提,不是可调项。
         this.browser = await chromium.connectOverCDP(launched.wsEndpoint, { noDefaults: true });
+        // 用户随时可能把整个浏览器/环境关掉。不管的话,之后每一轮都会抛同一个连接错误,
+        // 一路刷到他自己发现并点停止;这里一次性收尾并说明原因。
+        // (我们自己 stop() 时也会触发这个事件,靠 stopped 标志区分,避免重入。)
+        this.browser.on('disconnected', () => {
+            if (this.stopped) {
+                return;
+            }
+            logInfo('旁路监听:与浏览器的连接已断开(通常是环境被关掉了),监听结束。');
+            this.opts.onError?.('与浏览器的连接已断开(通常是你关掉了这个浏览器或 AdsPower 环境),监听已结束。');
+            void this.stop();
+        });
+
         const contexts = this.browser.contexts();
         if (contexts.length === 0) {
             throw new Error('已连上浏览器,但它没有可用的浏览上下文,无法开启监听窗口。');
@@ -160,7 +172,9 @@ export class PassiveWatcher {
             this.timer = null;
         }
         // 只关自己那个 target。用 browser 级 CDP 会话发命令,因为此刻 page 可能已被用户手动关掉。
-        if (this.targetId && this.browser) {
+        // 浏览器已经断开时不必再试着关窗口:窗口随浏览器一起没了,
+        // 硬试只会打一条「关闭失败,请手动关闭」的误导日志——那个窗口根本不存在了。
+        if (this.targetId && this.browser && this.browser.isConnected()) {
             try {
                 const s = await this.browser.newBrowserCDPSession();
                 await s.send('Target.closeTarget', { targetId: this.targetId });

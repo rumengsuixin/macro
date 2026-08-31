@@ -5,6 +5,7 @@ import type { Macro, MacroCaptures, MacroSummary, ExtractRow, ExtractField, RunR
 import type { LogMessage } from '../core/logger';
 import type { GenerateInput, GenerateResult, ProfileSummary, FixSelectorInput, FixSelectorResult } from '../core/ai-extract';
 import type { BankIntegrateConfig } from '../core/post-processors/bank-integrate-config';
+import type { WatchOptions, WatchStatus } from '../core/passive-watcher';
 
 /** AI 配置档列表返回结构 */
 export interface AiProfilesInfo {
@@ -22,6 +23,24 @@ export interface ConfigFileInfo {
 }
 type AiGenerateInput = GenerateInput;
 type AiGenerateResult = GenerateResult;
+
+/** 旁路监听的推送事件:每轮采集完/变化/出错都推一条,UI 据此显示「还活着」而不只是「变了才有反应」 */
+export interface WatchUpdateEvent {
+    kind: 'tick' | 'change' | 'error';
+    at: string;
+    rows?: ExtractRow[];
+    message?: string;
+    status: WatchStatus;
+}
+
+/** 启动监听的入参(external 决定接管哪个浏览器) */
+export interface WatchStartInput {
+    url: string;
+    extract: WatchOptions['extract'];
+    intervalMs: number;
+    refresh?: WatchOptions['refresh'];
+    external: WatchOptions['external'];
+}
 
 /** 回放暂停事件:主进程在执行到 pause 步骤时推送 */
 export interface PauseEvent {
@@ -213,6 +232,24 @@ const api = {
     /** 阻断某条被挂起的请求(route.abort) */
     abortRequest: (runId: number, holdId: number): void => {
         ipcRenderer.send('abort-request', { runId, holdId });
+    },
+
+    /** 启动旁路监听(同一时刻只允许一个);失败返回中文原因,不抛异常 */
+    startWatch: (input: WatchStartInput): Promise<{ ok: boolean; error?: string }> =>
+        ipcRenderer.invoke('watch-start', input),
+
+    /** 停止旁路监听。幂等:没在跑也返回 ok */
+    stopWatch: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('watch-stop'),
+
+    /** 查询监听状态;没有在跑返回 null(含「用户手动关了监听窗口」导致的自行停止) */
+    watchStatus: (): Promise<WatchStatus | null> => ipcRenderer.invoke('watch-status'),
+
+    /** 用系统文件管理器打开监听记录目录 */
+    openWatchDir: (): Promise<string> => ipcRenderer.invoke('open-watch-dir'),
+
+    /** 订阅监听推送(每轮一条) */
+    onWatchUpdate: (callback: (info: WatchUpdateEvent) => void): void => {
+        ipcRenderer.on('watch-update', (_event, info: WatchUpdateEvent) => callback(info));
     },
 };
 

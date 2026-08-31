@@ -246,6 +246,37 @@ interface ElectronAPI {
     revealConfigFile(name: string): Promise<void>;
     openConfigDir(): Promise<string>;
     chooseExecutableFile(): Promise<string | null>;
+    // ===== 旁路监听 =====
+    startWatch(input: {
+        url: string;
+        extract: unknown;
+        intervalMs: number;
+        refresh?: 'reload' | 'none';
+        external: unknown;
+    }): Promise<{ ok: boolean; error?: string }>;
+    stopWatch(): Promise<{ ok: boolean }>;
+    watchStatus(): Promise<WatchStatusView | null>;
+    openWatchDir(): Promise<string>;
+    onWatchUpdate(callback: (info: WatchUpdateView) => void): void;
+}
+
+/** 主进程推送的监听状态(与 preload 的 WatchStatus 同形;渲染层不引主进程类型) */
+interface WatchStatusView {
+    running: boolean;
+    rounds: number;
+    changes: number;
+    consecutiveErrors: number;
+    lastError: string | null;
+    lastRowCount: number;
+}
+
+/** 监听推送事件:每轮一条,UI 据此显示「还活着」而不只是「变了才有反应」 */
+interface WatchUpdateView {
+    kind: 'tick' | 'change' | 'error';
+    at: string;
+    rows?: unknown[];
+    message?: string;
+    status: WatchStatusView;
 }
 
 // <webview> 元素需要用到的 Electron 专有方法(DOM lib 未涵盖,这里最小声明)
@@ -3181,6 +3212,212 @@ toolOpenDirBtn.addEventListener('click', () => {
 
 void refreshToolOutputDir();
 
+// ===== 旁路监听(在用户自己的浏览器里额外开一个最小化窗口盯着某页)=====
+// 与回放是两条互不相干的链路:这里只连接**用户已经打开的**浏览器,自己不启动、不关闭。
+// 表单值存 localStorage —— 监听常是「每天开一次盯同一个页」,不该每次重填。
+const WATCH_LS_KEY = 'macro.watchForm';
+const WATCH_EVENT_LIMIT = 200; // 长跑任务,事件列表必须有界,否则开一天就把内存喂给 DOM 了
+
+const watchPanel = byId<HTMLDivElement>('watch-panel');
+const watchTitle = byId<HTMLElement>('watch-title');
+const watchProvider = byId<HTMLSelectElement>('watch-provider');
+const watchProfileId = byId<HTMLInputElement>('watch-profileid');
+const watchEndpoint = byId<HTMLInputElement>('watch-endpoint');
+const watchUrlInput = byId<HTMLInputElement>('watch-url');
+const watchInterval = byId<HTMLInputElement>('watch-interval');
+const watchReload = byId<HTMLInputElement>('watch-reload');
+const watchExtract = byId<HTMLTextAreaElement>('watch-extract');
+const watchRowProfile = byId<HTMLDivElement>('watch-row-profile');
+const watchRowEndpoint = byId<HTMLDivElement>('watch-row-endpoint');
+const watchCopyExtractBtn = byId<HTMLButtonElement>('watch-copy-extract');
+const watchStartBtn = byId<HTMLButtonElement>('watch-start');
+const watchStopBtn = byId<HTMLButtonElement>('watch-stop');
+const watchOpenDirBtn = byId<HTMLButtonElement>('watch-open-dir');
+const watchStatusBox = byId<HTMLDivElement>('watch-status');
+const watchStatusText = byId<HTMLElement>('watch-status-text');
+const watchEvents = byId<HTMLDivElement>('watch-events');
+
+watchTitle.addEventListener('click', () => {
+    watchPanel.classList.toggle('collapsed');
+});
+
+/** 按接入方式显隐「环境编号 / 调试端点」——两者互斥,同时显示只会让人填错 */
+function syncWatchProviderRows(): void {
+    const manual = watchProvider.value === 'manual';
+    watchRowProfile.style.display = manual ? 'none' : '';
+    watchRowEndpoint.style.display = manual ? '' : 'none';
+}
+
+function saveWatchForm(): void {
+    try {
+        localStorage.setItem(
+            WATCH_LS_KEY,
+            JSON.stringify({
+                provider: watchProvider.value,
+                profileId: watchProfileId.value,
+                endpoint: watchEndpoint.value,
+                url: watchUrlInput.value,
+                interval: watchInterval.value,
+                reload: watchReload.checked,
+                extract: watchExtract.value,
+            })
+        );
+    } catch {
+        /* 存不下就算了,不该因为记不住表单而打断功能 */
+    }
+}
+
+function loadWatchForm(): void {
+    try {
+        const raw = localStorage.getItem(WATCH_LS_KEY);
+        if (!raw) return;
+        const v = JSON.parse(raw) as Record<string, unknown>;
+        if (typeof v.provider === 'string') watchProvider.value = v.provider;
+        if (typeof v.profileId === 'string') watchProfileId.value = v.profileId;
+        if (typeof v.endpoint === 'string') watchEndpoint.value = v.endpoint;
+        if (typeof v.url === 'string') watchUrlInput.value = v.url;
+        if (typeof v.interval === 'string') watchInterval.value = v.interval;
+        if (typeof v.reload === 'boolean') watchReload.checked = v.reload;
+        if (typeof v.extract === 'string') watchExtract.value = v.extract;
+    } catch {
+        /* 坏数据不该让面板起不来 */
+    }
+}
+
+/** 事件列表追加一行(有界:超出上限就砍掉最老的) */
+function appendWatchEvent(text: string, cls: 'we-tick' | 'we-change' | 'we-error'): void {
+    watchEvents.querySelector('.hint')?.remove();
+    const line = document.createElement('div');
+    line.className = cls;
+    line.textContent = text;
+    watchEvents.appendChild(line);
+    while (watchEvents.childElementCount > WATCH_EVENT_LIMIT) {
+        watchEvents.firstElementChild?.remove();
+    }
+    watchEvents.scrollTop = watchEvents.scrollHeight;
+}
+
+/** 刷新状态行与按钮可用性。status 为 null = 未运行 */
+function renderWatchStatus(status: WatchStatusView | null): void {
+    const running = !!status?.running;
+    watchStatusBox.classList.toggle('running', running);
+    watchStartBtn.disabled = running;
+    watchStopBtn.disabled = !running;
+    if (!status) {
+        watchStatusText.textContent = '未运行';
+        return;
+    }
+    const parts = [
+        running ? '运行中' : '已停止',
+        status.rounds + ' 轮',
+        status.changes + ' 次变化',
+        '最近 ' + status.lastRowCount + ' 行',
+    ];
+    if (status.consecutiveErrors > 0) {
+        parts.push('连续出错 ' + status.consecutiveErrors + ' 次');
+    }
+    watchStatusText.textContent = parts.join(' · ');
+}
+
+const watchTime = (iso: string): string => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString('zh-CN', { hour12: false });
+};
+
+watchCopyExtractBtn.addEventListener('click', () => {
+    const raw = extractInput.value.trim();
+    if (!raw) {
+        logLocal('上方「采集内容配置」还是空的,没有可复制的规则。');
+        return;
+    }
+    watchExtract.value = raw;
+    saveWatchForm();
+    logLocal('已把上方采集规则复制到旁路监听。');
+});
+
+watchStartBtn.addEventListener('click', async () => {
+    const url = watchUrlInput.value.trim();
+    if (!url) {
+        logLocal('请先填写要监听的页面地址。');
+        return;
+    }
+    let extractCfg: unknown;
+    try {
+        extractCfg = JSON.parse(watchExtract.value.trim() || '{}');
+    } catch (e) {
+        logLocal('采集规则不是合法 JSON:' + (e as Error).message);
+        return;
+    }
+    const fields = (extractCfg as { fields?: unknown[] }).fields;
+    if (!Array.isArray(fields) || fields.length === 0) {
+        logLocal('采集规则里没有任何字段(fields),监听会采不到东西。');
+        return;
+    }
+    const seconds = Math.max(1, Number(watchInterval.value) || 60);
+    watchStartBtn.disabled = true;
+    watchStatusText.textContent = '正在连接你的浏览器…';
+    const res = await window.electronAPI.startWatch({
+        url,
+        extract: extractCfg as never,
+        intervalMs: seconds * 1000,
+        refresh: watchReload.checked ? 'reload' : 'none',
+        external: {
+            provider: watchProvider.value,
+            apiBase: '', // 留空 = 自动探测 AdsPower 真实端口
+            profileId: watchProfileId.value.trim(),
+            apiKey: '',
+            endpoint: watchEndpoint.value.trim(),
+            closeOnFinish: false, // 接管型 provider 恒不关闭;写死 false 只为语义清楚
+        } as never,
+    });
+    if (!res.ok) {
+        // 报错往往是多行的「下一步该怎么做」,原样进日志比截断成一行有用
+        logLocal('旁路监听启动失败:' + (res.error || '未知原因'));
+        appendWatchEvent('启动失败:' + (res.error || '').split('\n')[0], 'we-error');
+        renderWatchStatus(null);
+        return;
+    }
+    saveWatchForm();
+    logLocal('旁路监听已启动:' + url);
+    appendWatchEvent(watchTime(new Date().toISOString()) + ' 监听已启动', 'we-change');
+    renderWatchStatus(await window.electronAPI.watchStatus());
+});
+
+watchStopBtn.addEventListener('click', async () => {
+    watchStopBtn.disabled = true;
+    await window.electronAPI.stopWatch();
+    logLocal('旁路监听已停止(只关掉了监听窗口,你原来的页面不受影响)。');
+    appendWatchEvent(watchTime(new Date().toISOString()) + ' 监听已停止', 'we-tick');
+    renderWatchStatus(null);
+});
+
+watchOpenDirBtn.addEventListener('click', () => {
+    void window.electronAPI.openWatchDir();
+    logLocal('已打开监听记录目录(watch/)。');
+});
+
+function setupWatchPanel(): void {
+    loadWatchForm();
+    syncWatchProviderRows();
+    renderWatchStatus(null);
+    watchProvider.addEventListener('change', syncWatchProviderRows);
+    [watchProvider, watchProfileId, watchEndpoint, watchUrlInput, watchInterval, watchExtract, watchReload].forEach(
+        (el) => el.addEventListener('change', saveWatchForm)
+    );
+    window.electronAPI.onWatchUpdate((info) => {
+        const t = watchTime(info.at);
+        const n = (info.rows || []).length;
+        if (info.kind === 'error') {
+            appendWatchEvent(t + ' 出错:' + (info.message || ''), 'we-error');
+        } else if (info.kind === 'change') {
+            appendWatchEvent(t + ' ⚡ 数据变化(' + n + ' 行)', 'we-change');
+        } else {
+            appendWatchEvent(t + ' 采集完成(' + n + ' 行,无变化)', 'we-tick');
+        }
+        renderWatchStatus(info.status);
+    });
+}
+
 // ===== 配置中心(可视化编辑运行时配置)=====
 // 侧栏新板块:普通用户不必找 JSON 手改。首批仅 bank-integrate 做字段级表单,
 // 其余复杂配置只给「打开文件/文件夹」入口(仍用外部编辑器改)。
@@ -5346,6 +5583,7 @@ const FOCUS_PANELS: FocusPanelDef[] = [
     { id: 'plugin-panel', icon: '🧩', label: '附加处理' },
     { id: 'tool-panel', icon: '🧰', label: '独立工具' },
     { id: 'config-panel', icon: '⚙️', label: '配置中心' },
+    { id: 'watch-panel', icon: '👁', label: '旁路监听' },
     { id: 'browser-panel', icon: '🔐', label: '登录状态复用' },
     { id: 'macro-lib-panel', icon: '📚', label: '宏库' },
     { id: 'steps-panel', icon: '🎬', label: '已录制的操作' },
@@ -5561,6 +5799,7 @@ async function init(): Promise<void> {
     setupLogDivider();
     setupAdvancedMode();
     setupMoreMenu();
+    setupWatchPanel();
     setupFocusMode(); // 须在 setupAdvancedMode 之后:其高级联动监听要读到已更新的 .advanced class
     window.electronAPI.onLog((msg) => appendLog(msg.message, msg.level, msg.time));
     window.electronAPI.onMacroPaused((info) => showPauseModal(info));

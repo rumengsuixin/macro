@@ -930,6 +930,130 @@
             background: var(--accent-strong);
         }
 
+        /* ---------- 旁路监听面板(基础视图可见,紫调与其它板块区分) ---------- */
+        .watch-panel {
+            background: linear-gradient(180deg, #f3eeff 0%, #ffffff 70%);
+            border-color: #d8cbf5;
+        }
+
+        .watch-panel > .panel-title {
+            border-left: 3px solid #7c5cd6;
+            background: linear-gradient(180deg, #e6dcff, #f3eeff);
+        }
+
+        .watch-body {
+            padding: 10px 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .watch-field {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .watch-field > label {
+            width: 76px;
+            flex: none;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .watch-field input[type='text'],
+        .watch-field select {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .watch-field input[type='number'] {
+            width: 80px;
+        }
+
+        .watch-body textarea {
+            width: 100%;
+            box-sizing: border-box;
+            min-height: 84px;
+            font-family: Consolas, Monaco, monospace;
+            font-size: 12px;
+        }
+
+        .watch-actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .watch-actions button {
+            padding: 5px 12px;
+            font-size: 12px;
+            white-space: nowrap;
+            background: #7c5cd6;
+        }
+
+        .watch-actions button:hover:not(:disabled) {
+            background: #6a49c4;
+        }
+
+        /* 状态行:未运行时灰,运行中绿点呼吸 */
+        .watch-status {
+            font-size: 12px;
+            color: var(--muted);
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .watch-status.running {
+            color: #1f7a45;
+        }
+
+        .watch-status .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--border-strong);
+            flex: none;
+        }
+
+        .watch-status.running .dot {
+            background: #2ea86a;
+            animation: watch-pulse 1.6s ease-in-out infinite;
+        }
+
+        @keyframes watch-pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.25; }
+        }
+
+        /* 最近事件:只留最近若干条,长跑任务不该把内存喂给日志 */
+        .watch-events {
+            max-height: 150px;
+            overflow: auto;
+            border: 1px solid var(--border);
+            border-radius: var(--r-sm);
+            background: var(--surface);
+            padding: 6px 8px;
+            font-size: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+
+        .watch-events .we-change {
+            color: #1f7a45;
+            font-weight: 600;
+        }
+
+        .watch-events .we-error {
+            color: var(--danger, #c0392b);
+        }
+
+        .watch-events .we-tick {
+            color: var(--muted);
+        }
+
         /* ---------- 配置中心面板(基础视图可见) ---------- */
         .config-panel {
             background: linear-gradient(180deg, var(--primary-soft) 0%, #ffffff 70%);
@@ -2730,6 +2854,54 @@
                         <div class="config-list" id="config-list">
                             <span class="hint">正在加载配置…</span>
                         </div>
+                    </div>
+                </div>
+                <div class="panel collapsible watch-panel collapsed" id="watch-panel">
+                    <div class="panel-title" id="watch-title">👁 旁路监听(在你自己的浏览器里额外开个窗口盯着某页)</div>
+                    <div class="watch-body">
+                        <div class="hint">
+                            连接到你<strong>已经打开</strong>的浏览器(不会替你启动),另开一个<strong>最小化的独立窗口</strong>定时采集目标页,
+                            数据一变就记一笔。你原来的标签页不会被导航、不会被抢焦点。停止时只关掉这个监听窗口。
+                        </div>
+                        <div class="watch-field">
+                            <label for="watch-provider">接入方式</label>
+                            <select id="watch-provider">
+                                <option value="adspower-attach">AdsPower(接管已打开的环境)</option>
+                                <option value="manual">手动填调试端点</option>
+                            </select>
+                        </div>
+                        <div class="watch-field" id="watch-row-profile">
+                            <label for="watch-profileid">环境编号</label>
+                            <input type="text" id="watch-profileid" placeholder="留空 = 本机唯一正在运行的环境" title="本机同时开了多个环境时必须填,否则程序不替你猜该监听哪个" />
+                        </div>
+                        <div class="watch-field" id="watch-row-endpoint" style="display:none">
+                            <label for="watch-endpoint">调试端点</label>
+                            <input type="text" id="watch-endpoint" placeholder="http://127.0.0.1:9222" />
+                        </div>
+                        <div class="watch-field">
+                            <label for="watch-url">被监听页</label>
+                            <input type="text" id="watch-url" placeholder="https://example.com/orders" />
+                        </div>
+                        <div class="watch-field">
+                            <label for="watch-interval">间隔(秒)</label>
+                            <input type="number" id="watch-interval" min="1" step="1" value="60" title="盯得太紧既无意义又像攻击;低于 1 秒会被抬到 1 秒" />
+                            <label class="bc-check" style="width:auto;flex:none" title="每轮采集前重新导航到该页。自己会推送更新的页面可以关掉,更省资源也更不易触发风控">
+                                <input type="checkbox" id="watch-reload" checked />
+                                <span>每轮刷新页面</span>
+                            </label>
+                        </div>
+                        <div class="watch-field" style="align-items:flex-start">
+                            <label for="watch-extract">采集规则</label>
+                            <textarea id="watch-extract" spellcheck="false" placeholder='{"mode":"single","fields":[{"name":"标题","selector":"h1","type":"text"}]}'></textarea>
+                        </div>
+                        <div class="watch-actions">
+                            <button id="watch-copy-extract" title="把上方「采集内容配置」里的规则复制过来(需切到高级视图才看得到那个板块)">📋 用上方采集规则</button>
+                            <button id="watch-start" title="开始监听">▶ 开始监听</button>
+                            <button id="watch-stop" title="停止监听并关掉监听窗口" disabled>⏹ 停止</button>
+                            <button id="watch-open-dir" title="用系统文件管理器打开监听记录目录">📂 打开记录目录</button>
+                        </div>
+                        <div class="watch-status" id="watch-status"><span class="dot"></span><span id="watch-status-text">未运行</span></div>
+                        <div class="watch-events" id="watch-events"><span class="hint">尚无事件。</span></div>
                     </div>
                 </div>
                 <div class="panel collapsible collapsed" id="browser-panel">

@@ -27,6 +27,7 @@ import type { HooksConfig } from '../core/macro-types';
 import { generateExtract, fixSelector, listProfiles, loadAiConfig, getConfigPath, importAiConfig, type GenerateInput, type FixSelectorInput } from '../core/ai-extract';
 import { runPostProcessors, listPostProcessors } from '../core/post-processors';
 import { applyBankConfigToManifests } from '../core/post-processors/bank-integrate';
+import { PassiveWatcher, type WatchOptions, type WatchStatus } from '../core/passive-watcher';
 import { saveJsonConfig } from '../core/json-config';
 import { loadBankIntegrateConfig, type BankIntegrateConfig } from '../core/post-processors/bank-integrate-config';
 import type {
@@ -75,6 +76,10 @@ const dumpsDir = path.join(dataRoot, 'dumps'); // 「请求体落盘」支路的
 // 改由 resume-store 懒建 + 写失败熔断(同 timeline-recorder/record-body-index 的铁律),
 // 顺带让非 list-detail 的宏连这个目录都不会创建。
 const resumeDir = path.join(dataRoot, 'resume');
+// 旁路监听的变化记录(每次变化一行 JSONL)。同 resumeDir,**刻意不进 ensureDirs()** ——
+// 监听是可选功能,不该让没用它的用户也创建这个目录,更不该在只读目录/满盘时拖垮回放;
+// 改由 passive-watcher 懒建 + 写失败熔断。
+const watchDir = path.join(dataRoot, 'watch');
 const examplesDir = path.join(projectRoot, 'examples'); // 只读示例,留在程序目录内
 
 // 运行时配置统一目录:全部 7 个 *.json 收拢到 dataRoot/config/,与运行时输出目录(macros/exports/…)分离,保持根整洁。
@@ -676,6 +681,94 @@ function registerIpc(): void {
 
     // 列出可用后处理器插件(驱动渲染进程的可选插件列表)。
     // 银行整合工具的 description/examples 支持经 bank-integrate.json 各 mode 可选覆盖(缺省用内置文案)。
+    // ── 旁路监听 ────────────────────────────────────────────────────────
+    // 同一时刻只允许一个监听任务:多开会同时往用户的浏览器里塞多个窗口,
+    // 而这个功能的全部价值就在于「不打扰」。要监听多个页面,先停当前这个。
+    let activeWatcher: PassiveWatcher | null = null;
+
+    ipcMain.handle(
+        'watch-start',
+        async (
+            e,
+            opts: {
+                url: string;
+                extract: WatchOptions['extract'];
+                intervalMs: number;
+                refresh?: WatchOptions['refresh'];
+                external: WatchOptions['external'];
+            }
+        ): Promise<{ ok: boolean; error?: string }> => {
+            if (activeWatcher) {
+                return { ok: false, error: '已有一个监听任务在运行,请先停止它。' };
+            }
+            const sender = e.sender;
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const watcher = new PassiveWatcher({
+                external: opts.external,
+                url: opts.url,
+                extract: opts.extract,
+                intervalMs: opts.intervalMs,
+                refresh: opts.refresh,
+                outFile: path.join(watchDir, `watch-${stamp}.jsonl`),
+                onSnapshot: (info) => {
+                    // 每轮都推:UI 要能看出「还活着」,而不只是「变了才有反应」
+                    if (!sender.isDestroyed()) {
+                        sender.send('watch-update', {
+                            kind: info.changed ? 'change' : 'tick',
+                            at: info.at,
+                            rows: info.rows,
+                            status: watcher.getStatus(),
+                        });
+                    }
+                },
+                onError: (message) => {
+                    if (!sender.isDestroyed()) {
+                        sender.send('watch-update', {
+                            kind: 'error',
+                            at: new Date().toISOString(),
+                            message,
+                            status: watcher.getStatus(),
+                        });
+                    }
+                },
+            });
+            try {
+                await watcher.start();
+                activeWatcher = watcher;
+                return { ok: true };
+            } catch (err) {
+                // 启动失败要把已经建立的连接收干净,否则会在用户的浏览器里留下半开的监听窗口
+                await watcher.stop().catch(() => undefined);
+                const message = err instanceof Error ? err.message : String(err);
+                logError(`旁路监听:启动失败:${message}`);
+                return { ok: false, error: message };
+            }
+        }
+    );
+
+    ipcMain.handle('watch-stop', async (): Promise<{ ok: boolean }> => {
+        if (!activeWatcher) {
+            return { ok: true }; // 幂等:没在跑也算停住了
+        }
+        await activeWatcher.stop().catch(() => undefined);
+        activeWatcher = null;
+        return { ok: true };
+    });
+
+    ipcMain.handle('watch-status', (): WatchStatus | null => {
+        // 监听可能被自己停掉(用户手动关了监听窗口),此时对象还在但已不 running,顺手清干净
+        if (activeWatcher && !activeWatcher.getStatus().running) {
+            activeWatcher = null;
+        }
+        return activeWatcher ? activeWatcher.getStatus() : null;
+    });
+
+    ipcMain.handle('open-watch-dir', async (): Promise<string> => {
+        fs.mkdirSync(watchDir, { recursive: true });
+        await shell.openPath(watchDir);
+        return watchDir;
+    });
+
     ipcMain.handle('list-plugins', () => {
         return applyBankConfigToManifests(
             listPostProcessors(),
