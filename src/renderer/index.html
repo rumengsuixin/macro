@@ -453,6 +453,7 @@
         .sidebar.focus-mode > .panel-focused > .plugin-body,
         .sidebar.focus-mode > .panel-focused > .config-body,
         .sidebar.focus-mode > .panel-focused > .browser-body,
+        .sidebar.focus-mode > .panel-focused > .watch-body,
         .sidebar.focus-mode > .panel-focused > .macro-lib-body,
         .sidebar.focus-mode > .panel-focused > #steps,
         .sidebar.focus-mode > .panel-focused > #extract {
@@ -961,6 +962,22 @@
             color: var(--muted);
         }
 
+        /* 本板块是浅色底,而全局 input[type="text"](0,1,1)是给深色顶栏配的深底浅字 ——
+           纯类选择器(0,1,0)压不过它,控件会被染成深底、占位字几乎看不见。故连元素带属性一起写、
+           提权到 (0,2,1) 再统一改白底深字。同 .la-row input / .plugin-option-input 的处置。 */
+        .watch-field input[type='text'],
+        .watch-field input[type='number'],
+        .watch-field select,
+        .watch-body textarea {
+            padding: 6px 8px;
+            border: 1px solid var(--border-strong);
+            border-radius: var(--r-sm);
+            background: #fff;
+            color: var(--text);
+            font-family: inherit;
+            font-size: 12px;
+        }
+
         .watch-field input[type='text'],
         .watch-field select {
             flex: 1;
@@ -969,14 +986,37 @@
 
         .watch-field input[type='number'] {
             width: 80px;
+            flex: none;
+        }
+
+        .watch-field input[type='text']::placeholder,
+        .watch-field input[type='number']::placeholder,
+        .watch-body textarea::placeholder {
+            color: var(--muted);
+        }
+
+        .watch-field input[type='text']:focus,
+        .watch-field input[type='number']:focus,
+        .watch-field select:focus,
+        .watch-body textarea:focus {
+            outline: none;
+            /* 再锁一次白底深字:全局 input[type="text"]:focus 会把背景压成深色,不锁就成了深底压深字 */
+            background: #fff;
+            color: var(--text);
+            border-color: #7c5cd6;
+            box-shadow: 0 0 0 2px rgba(124, 92, 214, .22);
         }
 
         .watch-body textarea {
             width: 100%;
             box-sizing: border-box;
-            min-height: 84px;
+            /* 采集规则常是一长串 JSON:给个够用的初值并允许纵向拉,但设上限,
+               否则它一家就把按钮、状态行、事件区全顶出可视区 */
+            min-height: 72px;
+            max-height: 160px;
+            resize: vertical;
             font-family: Consolas, Monaco, monospace;
-            font-size: 12px;
+            line-height: 1.5;
         }
 
         .watch-actions {
