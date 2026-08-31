@@ -35,3 +35,4 @@ export type { BrowserProvider, LaunchedBrowser } from './types';
 // 自注册内置提供方(import 即触发其 registerBrowserProvider 调用)
 import './manual';
 import './adspower';
+import './adspower-attach';

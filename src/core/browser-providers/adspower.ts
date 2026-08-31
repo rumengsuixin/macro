@@ -48,8 +48,11 @@ let chain: Promise<unknown> = Promise.resolve();
 /**
  * 串行 + 最小间隔地执行一次调用。
  * 链上一环失败不能让后续排队者一起崩,故挂 catch 把链«洗干净»后再续。
+ *
+ * 导出给 `adspower-attach`(旁路监听用的接管型 provider)共用:限速是**整个客户端**的约束,
+ * 两个 provider 必须共享同一条串行链——各自维护一条,合起来就会超过 1 次/秒被拒。
  */
-function serialize<T>(fn: () => Promise<T>): Promise<T> {
+export function serialize<T>(fn: () => Promise<T>): Promise<T> {
     const run = chain.then(async () => {
         const wait = MIN_INTERVAL_MS - (Date.now() - lastCallAt);
         if (wait > 0) {
@@ -118,8 +121,11 @@ function describeConnError(apiBase: string, err: unknown): string {
     );
 }
 
-/** 调一次本地 API。连接失败 / HTTP 非 2xx / code!=0 一律抛中文可读 Error */
-async function call<T>(apiBase: string, pathAndQuery: string, apiKey: string): Promise<T | undefined> {
+/**
+ * 调一次本地 API。连接失败 / HTTP 非 2xx / code!=0 一律抛中文可读 Error。
+ * 导出给 `adspower-attach` 共用:错误翻译(密钥、端口、远程机)那一整套经验没必要抄第二遍。
+ */
+export async function call<T>(apiBase: string, pathAndQuery: string, apiKey: string): Promise<T | undefined> {
     const url = `${apiBase}${pathAndQuery}`;
     // 仅在填了密钥时才发认证头:没开安全验证的实例不需要它,发一个空 Bearer 反而可能被判非法
     const headers: Record<string, string> = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
