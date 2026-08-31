@@ -1,0 +1,265 @@
+// 旁路监听端到端自检:监听跑起来的同时,**用户那边必须纹丝不动**。
+//
+// 用自起的 Chrome 冒充「用户正在用的外部浏览器」(走 manual provider),零商业软件依赖。
+// 用户页有自己的定时器计数与内容,监听页的数据可由服务端 /bump 改变,于是变化检测可精确制造。
+//
+// 断言分两组 —— 「监听有没有用」和「用户有没有被打扰」,后者才是这个功能的成立条件:
+//   A. 功能
+//     ① 能开出窗口并取得基线数据
+//     ② 数据变化能被检出(且没变化时不误报)
+//     ③ 变化记录按 JSONL 落盘
+//   B. 无感(任何一条不过,这个功能就不该存在)
+//     ④ 监听窗口是**独立窗口**,不是插在用户窗口里的标签页(比 windowId)
+//     ⑤ 用户页全程 URL 不变、内容不变 —— 没被导航、没被改写
+//     ⑥ 用户页的降频状态不变 —— 我们给自己开的焦点模拟没有外溢
+//     ⑦ stop() 后:我们的窗口没了、**用户的页还在**、浏览器**还活着**
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import WebSocket from 'ws';
+import { PassiveWatcher } from '../dist/core/passive-watcher.js';
+
+const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const PORT = 39991;
+const CDP_PORT = 39992;
+
+let counter = 1;
+const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/bump')) {
+        counter++;
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('ok ' + counter);
+        return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    if (req.url.startsWith('/watch')) {
+        res.end(
+            '<!doctype html><meta charset="utf-8"><title>被监听页</title>' +
+                '<div id="val">当前值:' + counter + '</div>'
+        );
+        return;
+    }
+    // 用户页:带定时器/rAF 计数(用于探测降频是否被外溢)与一个固定内容标记
+    res.end(
+        '<!doctype html><meta charset="utf-8"><title>用户页</title>' +
+            '<div id="mark">用户自己的内容</div>' +
+            '<script>window.__t=0;window.__r=0;' +
+            'setInterval(function(){window.__t++},100);' +
+            '(function l(){window.__r++;requestAnimationFrame(l)})();' +
+            'window.__reset=function(){window.__t=0;window.__r=0};</script>'
+    );
+});
+await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+const BASE = 'http://127.0.0.1:' + PORT;
+
+const udd = fs.mkdtempSync(path.join(os.tmpdir(), 'macro-pw-'));
+const outFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'macro-watchout-')), 'watch.jsonl');
+const proc = spawn(
+    CHROME,
+    [
+        '--remote-debugging-port=' + CDP_PORT,
+        '--user-data-dir=' + udd,
+        '--no-first-run',
+        '--no-default-browser-check',
+        BASE + '/user',
+    ],
+    { stdio: 'ignore' }
+);
+let ver = null;
+for (let i = 0; i < 60; i++) {
+    try {
+        ver = await (await fetch('http://127.0.0.1:' + CDP_PORT + '/json/version')).json();
+        break;
+    } catch {
+        await new Promise((r) => setTimeout(r, 500));
+    }
+}
+if (!ver) {
+    console.error('Chrome 没起来');
+    process.exit(1);
+}
+console.log('[环境] ' + ver.Browser + '(冒充「用户正在用的外部浏览器」)\n');
+
+// ── 裸 CDP 观察者:独立于被测代码,避免用被测对象证明被测对象 ──────────
+const ws = new WebSocket(ver.webSocketDebuggerUrl, { maxPayload: 64 * 1024 * 1024 });
+await new Promise((res, rej) => {
+    ws.once('open', res);
+    ws.once('error', rej);
+});
+let seq = 0;
+const pend = new Map();
+ws.on('message', (raw) => {
+    const m = JSON.parse(raw.toString());
+    if (m.id && pend.has(m.id)) {
+        const { res, rej } = pend.get(m.id);
+        pend.delete(m.id);
+        if (m.error) rej(new Error(m.error.message || JSON.stringify(m.error)));
+        else res(m.result);
+    }
+});
+const send = (method, params = {}, sessionId) =>
+    new Promise((res, rej) => {
+        const i = ++seq;
+        pend.set(i, { res, rej });
+        ws.send(JSON.stringify({ id: i, method, params, ...(sessionId ? { sessionId } : {}) }));
+        setTimeout(() => {
+            if (pend.has(i)) {
+                pend.delete(i);
+                rej(new Error(method + ' 超时'));
+            }
+        }, 15000);
+    });
+
+await new Promise((r) => setTimeout(r, 1500));
+const t0 = await send('Target.getTargets');
+const userT = t0.targetInfos.find((t) => t.type === 'page' && t.url.includes('/user'));
+const attU = await send('Target.attachToTarget', { targetId: userT.targetId, flatten: true });
+const SU = attU.sessionId;
+await send('Runtime.enable', {}, SU);
+const userWin = await send('Browser.getWindowForTarget', { targetId: userT.targetId });
+
+const readUser = async () => {
+    const r = await send(
+        'Runtime.evaluate',
+        {
+            expression:
+                'JSON.stringify({url:location.href,mark:(document.getElementById("mark")||{}).textContent||"",' +
+                't:window.__t,r:window.__r})',
+            returnByValue: true,
+        },
+        SU
+    );
+    return JSON.parse(r.result.value);
+};
+const sampleUser = async (ms) => {
+    await send('Runtime.evaluate', { expression: 'window.__reset()' }, SU);
+    await new Promise((r) => setTimeout(r, ms));
+    return readUser();
+};
+
+let pass = 0;
+let fail = 0;
+const check = (ok, label, extra) => {
+    console.log('  ' + (ok ? '✔' : '✘') + ' ' + label + (extra ? ' —— ' + extra : ''));
+    if (ok) pass++;
+    else fail++;
+};
+
+console.log('【基线】监听启动前,先记录用户页的状态');
+const userBefore = await sampleUser(3000);
+console.log('  用户页:' + userBefore.url + ' 定时器 ' + userBefore.t + ' 次,rAF ' + userBefore.r + ' 次\n');
+
+// ── 启动监听 ──────────────────────────────────────────────────────────
+const snaps = [];
+const changes = [];
+const errors = [];
+const watcher = new PassiveWatcher({
+    external: {
+        provider: 'manual',
+        endpoint: 'http://127.0.0.1:' + CDP_PORT,
+        apiBase: '',
+        profileId: '',
+        apiKey: '',
+        closeOnFinish: true, // 故意开着:接管场景下它不该有任何效果
+    },
+    url: BASE + '/watch',
+    extract: { mode: 'single', fields: [{ name: '值', selector: '#val', type: 'text' }] },
+    intervalMs: 1500,
+    refresh: 'reload',
+    outFile,
+    onSnapshot: (s) => snaps.push(s),
+    onChange: (c) => changes.push(c),
+    onError: (e) => errors.push(e),
+});
+
+console.log('【A 功能】启动监听');
+await watcher.start();
+await new Promise((r) => setTimeout(r, 4000));
+check(snaps.length > 0, '① 取得基线数据', snaps.length ? JSON.stringify(snaps[0].rows) : '无');
+check(changes.length === 0, '①b 数据没变时不误报变化', '变化 ' + changes.length + ' 次');
+
+// ── 制造一次真实的数据变化 ────────────────────────────────────────────
+console.log('\n【A 功能】服务端改数据(/bump),看能否检出');
+await fetch(BASE + '/bump');
+await new Promise((r) => setTimeout(r, 5000));
+check(changes.length >= 1, '② 数据变化被检出', changes.length ? JSON.stringify(changes[0].rows) : '未检出');
+
+const lines = fs.existsSync(outFile)
+    ? fs.readFileSync(outFile, 'utf-8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    : [];
+check(
+    lines.some((l) => l.kind === 'baseline') && lines.some((l) => l.kind === 'change'),
+    '③ 变化记录按 JSONL 落盘',
+    lines.map((l) => l.kind).join(' → ') || '(空)'
+);
+
+// ── B 组:用户有没有被打扰 ────────────────────────────────────────────
+console.log('\n【B 无感】监听运行期间,用户那边发生了什么');
+const t1 = await send('Target.getTargets');
+const watchT = t1.targetInfos.find((t) => t.type === 'page' && t.url.includes('/watch'));
+if (watchT) {
+    const watchWin = await send('Browser.getWindowForTarget', { targetId: watchT.targetId });
+    check(
+        watchWin.windowId !== userWin.windowId,
+        '④ 监听窗口是独立窗口,没插进用户的窗口',
+        '用户窗口 ' + userWin.windowId + ' / 监听窗口 ' + watchWin.windowId
+    );
+} else {
+    check(false, '④ 找不到监听窗口');
+}
+
+const userDuring = await sampleUser(3000);
+check(userDuring.url === userBefore.url, '⑤ 用户页 URL 未被导航', userBefore.url + ' → ' + userDuring.url);
+check(userDuring.mark === userBefore.mark, '⑤b 用户页内容未被改写', JSON.stringify(userDuring.mark));
+// 这条判据双向都要防,两个方向都实测踩到过:
+//   · 变快 —— 我们给自己开的焦点模拟外溢到了用户页
+//   · 变慢 —— 我们新开的窗口盖住了用户窗口,浏览器把它当遮挡页降频(实测 30 → 3 次)
+// 所以比的是「有没有量级跳变」,不是「等于几」。
+const jump = Math.abs(userDuring.t - userBefore.t) > 15;
+check(!jump, '⑥ 用户页运行速度未被我们改变(不加速也不拖慢)', '定时器 ' + userBefore.t + ' → ' + userDuring.t + ' 次');
+if (userBefore.t < 15) {
+    console.log(
+        '      ⚠ 本轮基线本身就处于降频状态(' + userBefore.t + ' 次)—— 说明 Chrome 窗口当时不在系统前台,' +
+            '这一条的区分力弱;想要强证据,请让 Chrome 窗口保持在前台再跑一次。'
+    );
+}
+check(errors.length === 0, '⑥b 监听过程无错误', errors.length ? errors[0].slice(0, 60) : '无');
+
+// ── 收尾 ──────────────────────────────────────────────────────────────
+console.log('\n【B 无感】停止监听');
+await watcher.stop();
+await new Promise((r) => setTimeout(r, 2000));
+const t2 = await send('Target.getTargets');
+const watchGone = !t2.targetInfos.some((t) => t.type === 'page' && t.url.includes('/watch'));
+const userAlive = t2.targetInfos.some((t) => t.targetId === userT.targetId);
+check(watchGone, '⑦ 监听窗口已关闭');
+check(userAlive, '⑦b 用户的页面仍然存在');
+let browserAlive = false;
+try {
+    const v = await (await fetch('http://127.0.0.1:' + CDP_PORT + '/json/version')).json();
+    browserAlive = !!v.Browser;
+} catch {
+    browserAlive = false;
+}
+check(browserAlive, '⑦c 用户的浏览器仍然活着(closeOnFinish=true 也没关掉它)');
+const userAfter = await readUser();
+check(userAfter.url === userBefore.url, '⑦d 收尾后用户页依旧原封不动', userAfter.url);
+
+console.log('\n────────── 结论 ──────────');
+console.log('  通过 ' + pass + ' 项,失败 ' + fail + ' 项');
+if (fail === 0) {
+    console.log('✔ 旁路监听成立:数据照采,用户那边全程零干扰。');
+} else {
+    console.log('✘ 有断言未通过,见上。');
+}
+
+ws.close();
+try {
+    proc.kill();
+} catch {
+    /* ignore */
+}
+server.close();
+setTimeout(() => process.exit(fail === 0 ? 0 : 1), 500);
