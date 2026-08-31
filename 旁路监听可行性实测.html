@@ -271,6 +271,18 @@
     <td><code>verify-nodefaults</code><br><code>verify-external-browser-replay</code></td>
 </tr>
 <tr>
+    <td class="ok"><strong>下载行为的隔离单元是 browser context，不是 target</strong>；共享 context 时改它必然波及用户</td>
+    <td>三路径对照：<code>sessionId</code> 被静默忽略仍全局／<code>Page.setDownloadBehavior</code> 也全局且泄漏用户文件／
+        只有独立 <code>browserContext</code> 真隔离（但那样就没有用户登录态）</td>
+    <td><code>verify-download-scope-precise</code></td>
+</tr>
+<tr>
+    <td class="ok"><strong>「监听模式必须牺牲下载」不成立</strong>：走 CDP <code>Fetch</code> 响应阶段取字节 + <code>fulfillRequest</code> 204 收尾，
+        可同时做到完整字节／用户下载不受影响／用户目录零留痕／页面不坏</td>
+    <td>26277 B 含 0x00~0xFF 全字节逐字节一致；三种收尾动作对照仅 <code>fulfillRequest</code> 零留痕</td>
+    <td><code>verify-download-via-fetch</code><br><code>verify-download-no-trace</code></td>
+</tr>
+<tr>
     <td class="ok"><strong>以上在真实 AdsPower 上同样成立</strong>（内核 Chrome/150.0.7871.47）</td>
     <td>后台窗口创建成功且未抢前台焦点 · 用户页 hasFocus / visibility 未变 · 指纹 15/15 一致 · Playwright 认领并提取正常</td>
     <td><code>probe-adspower-window</code></td>
@@ -487,9 +499,99 @@ Playwright 对默认 context 的强制覆盖让下载捕获白捡地能用，加
     <strong>不该加 <code>noDefaults</code>。</strong>
     <span class="muted">（「焦点模拟对回放有益」是基于 Chrome 后台页降级这一公开行为的推断，未针对本项目实测。）</span></li>
 <li><strong>监听模式</strong>——用户正在用同一个浏览器，焦点模拟会污染用户页面的感知。<strong>必须加。</strong>
-    代价是工具窗口用不了 Playwright 的下载捕获；若监听场景需要下载，得改走 CDP
-    <code>Browser.setDownloadBehavior</code> + 自行监听 <code>downloadWillBegin</code>。</li>
+    它带走的 Playwright 下载封装<strong>不必当作损失</strong>，见下方「改动 A 附」。</li>
 </ul>
+</div>
+
+<h3>改动 A 附：下载能力并不需要牺牲 <span class="tag ev">已实测</span></h3>
+
+<div class="box err">
+<p><strong>再更正一次。</strong>上一版把「监听模式牺牲下载捕获」当成既定代价写了进来，并建议改走
+<code>Browser.setDownloadBehavior</code> + <code>downloadWillBegin</code>。<strong>这个建议方向是错的</strong>——
+实测表明那条路不但救不回下载，反而会造成比焦点污染<strong>严重得多</strong>的干扰。</p>
+</div>
+
+<p>先把一个此前没意识到的事实摆出来：<strong>不加</strong> <code>noDefaults</code> 时，Playwright 为兑现
+<code>acceptDownloads</code> 发的是 <strong>browser 级</strong>的
+<code>Browser.setDownloadBehavior({behavior:'allowAndName'})</code>。
+在接管模式下，这会把<strong>用户自己点的下载</strong>一并劫走——文件被改名成 guid 扔进 Playwright 的临时目录，用户在自己的下载目录里什么也找不到。</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>实测</th><th>做法</th><th>结果</th></tr></thead>
+<tbody>
+<tr><td>不加 <code>noDefaults</code> 接管后，用户自己下载</td><td><code>verify-download-scoped.mjs</code></td>
+    <td class="no">用户目录文件数 0 → 0，<strong>被劫持</strong></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>也就是说，监听模式加 <code>noDefaults</code> 不只是「关掉焦点模拟」，同时也<strong>避免了劫持用户的下载</strong>——它在这个场景是必需的，不是权宜。</p>
+
+<p>那工具窗口自己的下载还能不能拿到？先试「只对工具窗口设下载行为」，把三条候选路径钉死
+（<code>verify-download-scope-precise.mjs</code>，全局先指向用户目录，再对工具侧指向工具目录，两边各下一次）：</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>路径</th><th>用户下载不受影响</th><th>工具下载被单独圈住</th><th>结论</th></tr></thead>
+<tbody>
+<tr><td><code>Browser.setDownloadBehavior</code> 带 <code>sessionId</code></td>
+    <td class="no">否</td><td class="ok">是</td><td>sessionId 被<strong>静默忽略</strong>，仍全局生效</td></tr>
+<tr><td><code>Page.setDownloadBehavior</code>（已废弃）</td>
+    <td class="no">否</td><td class="no">否</td><td>仍在，但也是全局；用户文件还泄漏进了工具目录</td></tr>
+<tr><td>独立 <code>browserContext</code> + <code>browserContextId</code></td>
+    <td class="ok">是</td><td class="ok">是</td><td>唯一真隔离，<strong>但独立 context = 没有用户登录态</strong></td></tr>
+</tbody>
+</table>
+</div>
+
+<p><strong>结论是：下载行为的隔离单元是 browser context，不是 target。</strong>
+共享 context（要用户登录态）时无法按窗口分割下载行为——想改就必然波及用户。
+所以正确的解法不是去改下载行为，而是<strong>绕开浏览器下载栈</strong>：在 CDP <code>Fetch</code> 域的响应阶段直接取字节。
+<code>Fetch</code> 挂在 per-target session 上，天然只作用于我们自己的窗口；这正是项目里
+<code>record.saveBodies</code> 已在用的机制。</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>验证项</th><th>结果</th></tr></thead>
+<tbody>
+<tr><td>Fetch 能拦到 <code>content-disposition: attachment</code> 的下载响应</td><td class="ok">能（本实验真正的风险点，通过）</td></tr>
+<tr><td>字节逐字节完整（含 0x00~0xFF 全字节 + 中文，26277 B）</td><td class="ok">一致，无截断</td></tr>
+<tr><td>用户页下载行为分毫未动（落默认目录、保留原名）</td><td class="ok">是</td></tr>
+<tr><td>未越界捕获用户的文件</td><td class="ok">是</td></tr>
+</tbody>
+</table>
+<p class="muted">出处 <code>verify-download-via-fetch.mjs</code></p>
+</div>
+
+<p>但这一版暴露了一个副作用：只复制字节、放行原响应的话，浏览器那条下载仍会走完，
+<strong>工具窗口的文件也落进了用户的下载目录</strong>——用户会看见一个自己没下过的文件，这就是留痕。
+于是再比较三种收尾动作（<code>verify-download-no-trace.mjs</code>）：</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>收尾动作</th><th>取到完整字节</th><th>用户目录零留痕</th><th>页面存活 / JS 错误</th></tr></thead>
+<tbody>
+<tr><td><code>continueResponse</code>（对照）</td><td class="ok">是</td>
+    <td class="no">否，留下 <code>PROBE.bin</code></td><td class="ok">存活 / 0</td></tr>
+<tr><td><code>failRequest('Aborted')</code></td><td class="ok">是</td>
+    <td class="no">否，留下 <code>downloads.htm.crdownload</code></td><td class="ok">存活 / 0</td></tr>
+<tr><td><strong><code>fulfillRequest</code>（204 空体）</strong></td><td class="ok">是</td>
+    <td class="ok"><strong>是，目录为空</strong></td><td class="ok">存活 / 0</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="box ok">
+<p><strong>最终结论：「监听模式必须牺牲下载」不成立。</strong>
+要放弃的只是 Playwright 那层 <code>download</code> 封装，<strong>不是能力本身</strong>。
+监听路径的做法是：<code>noDefaults</code> 接管 → 只在工具窗口 session 上 <code>Fetch.enable</code>（响应阶段）
+→ <code>getResponseBody</code> 取字节 → <code>fulfillRequest</code> 204 收尾。
+四项要求（完整字节 / 用户下载不受影响 / 用户目录零留痕 / 页面不坏）同时满足，
+且<strong>全程不碰 <code>Browser.setDownloadBehavior</code></strong>。</p>
+<p class="muted">代价是这条路拿到的是「响应字节」而非「浏览器下载好的文件」：需要多步跳转、由浏览器拼接或经
+Blob 生成的下载不在其列——那类本来也不是单个 HTTP 响应。回放路径不受本节任何影响，继续用现成的
+<code>download-manager</code>。</p>
 </div>
 
 <div class="box warn">
@@ -542,8 +644,9 @@ Playwright 对默认 context 的强制覆盖让下载捕获白捡地能用，加
 <tr>
     <td>A. <code>noDefaults</code></td>
     <td>1 行</td>
-    <td class="no">中 —— 有明确代价</td>
-    <td>实测牺牲下载捕获；且对回放场景方向相反。<strong>只能用在监听连接上</strong></td>
+    <td class="partial">中 —— 场景限定</td>
+    <td>对回放场景方向相反（焦点模拟对回放有益、且会关掉现成的下载捕获），<strong>只能用在监听连接上</strong>；
+        在监听连接上它反而是必需的（同时避免劫持用户下载），代价可由 Fetch 取字节补回，见 §5「改动 A 附」</td>
 </tr>
 </tbody>
 </table>
@@ -598,14 +701,23 @@ node scripts/verify-focus-real.mjs
 # noDefaults 的 A/B 对照（决定改动 A）
 node scripts/verify-nodefaults.mjs
 
+# 下载：接管是否劫持用户下载 + 能否只圈工具窗口
+node scripts/verify-download-scoped.mjs
+node scripts/verify-download-scope-precise.mjs
+
+# 下载：绕开下载栈走 Fetch 取字节，以及三种收尾动作的留痕对照
+node scripts/verify-download-via-fetch.mjs
+node scripts/verify-download-no-trace.mjs
+
 # AdsPower 只接入探测（只读；需先手动打开一个环境）
 node scripts/probe-adspower-attach.mjs
 
 # AdsPower 真实内核上的后台窗口 + 指纹一致性（零网络请求，测完自动清场）
 node scripts/probe-adspower-window.mjs</code></pre>
 <p class="muted">
-前四个脚本使用系统 Chrome 并创建<strong>独立临时 profile</strong>，不触碰任何真实浏览器数据；
-后两个只作用于 AdsPower：<code>probe-adspower-attach</code> 只发查询请求；<code>probe-adspower-window</code>
+AdsPower 之外的脚本均使用系统 Chrome 并创建<strong>独立临时 profile</strong>，不触碰任何真实浏览器数据
+（下载类实验的收发两端都是本机 http 服务，不下载任何外网文件）；
+最后两个只作用于 AdsPower：<code>probe-adspower-attach</code> 只发查询请求；<code>probe-adspower-window</code>
 会在环境里开一个窗口，但只访问 <code>about:blank</code> 与本机 http 服务、<strong>不发任何外网请求</strong>，
 测完立即关闭并复核用户页面完好。两者都<strong>不调用 <code>start</code> / <code>stop</code></strong>，不加载登录态，故不消耗 cookie。
 </p>
