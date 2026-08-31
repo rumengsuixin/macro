@@ -180,13 +180,14 @@
 <main>
 
 <h1>旁路监听可行性实测</h1>
-<p class="sub">在「用户完全无感」前提下，额外监听一个页面的数据变化 · 全部结论均有实测脚本支撑 · 2026-08-31</p>
+<p class="sub">在「用户完全无感」前提下，额外监听一个页面的数据变化 · 全部结论均有实测脚本支撑，含<strong>真实 AdsPower 环境</strong> · 2026-08-31</p>
 
 <p class="lede">
 <strong>结论：可行，而且比预想的干净。</strong>关键在于放弃「寄生用户的标签页」这条窄路，改用
 <strong>工具自己的后台窗口</strong>；AdsPower 侧则用 <code>/browser/active</code> 只读接入已在运行的环境，<strong>完全不调
 <code>start</code> / <code>stop</code></strong>，因而不会启动、不会关闭、不会打断用户。
-现有代码需要改的地方只有两处，其中一处是<strong>一行</strong>。
+现有代码需要改的地方只有两处，其中一处是<strong>一行</strong>。<br>
+<span class="muted">全部关键结论已在真实 AdsPower 环境（内核 Chrome/150.0.7871.47）上验证通过，包括指纹 15/15 项一致。</span>
 </p>
 
 <h2>一、先纠正两个我自己的错误</h2>
@@ -267,6 +268,16 @@
     <td class="ok"><strong>现有 <code>connectOverCDP</code> 会污染用户页面的焦点感知；<code>noDefaults:true</code> 能消除</strong></td>
     <td>A/B 对照：A 组 <code>hasFocus</code> false→<strong>true</strong>（污染）／B 组 false→false（干净）</td>
     <td><code>verify-nodefaults</code></td>
+</tr>
+<tr>
+    <td class="ok"><strong>以上在真实 AdsPower 上同样成立</strong>（内核 Chrome/150.0.7871.47）</td>
+    <td>后台窗口创建成功且未抢前台焦点 · 用户页 hasFocus / visibility 未变 · 指纹 15/15 一致 · Playwright 认领并提取正常</td>
+    <td><code>probe-adspower-window</code></td>
+</tr>
+<tr>
+    <td>AdsPower <strong>不调 <code>start</code> 即可拿到 CDP 端点</strong></td>
+    <td><code>local-active</code> 直接返回 <code>ws.puppeteer</code> 与 <code>debug_port</code>，连上后可列出用户当前开着的页</td>
+    <td><code>probe-adspower-attach</code></td>
 </tr>
 </tbody>
 </table>
@@ -363,7 +374,7 @@ with existing browser state.</strong>”
 
 <p>
 原先担心的最大风险是「同一个 <code>user_id</code> 重复调 <code>start</code> 会不会踹掉用户的浏览器」。
-查官方文档后发现<strong>这个风险根本不需要面对</strong> —— 有一对只读查询端点：
+<strong>这个风险根本不需要面对</strong> —— 有一对只读查询端点，且<strong>已在真实客户端上实测确认</strong>：
 </p>
 
 <div class="table-wrap">
@@ -382,6 +393,61 @@ with existing browser state.</strong>”
 </tr>
 </tbody>
 </table>
+</div>
+
+<h3>4.1 真实返回（实测，非文档推断）</h3>
+<pre><code>GET http://127.0.0.1:50325/api/v1/browser/local-active   → HTTP 200
+{
+  "code": 0, "msg": "success",
+  "data": { "list": [ {
+      "user_id": "k1g7r81o",
+      "ws": { "puppeteer": "ws://127.0.0.1:56908/devtools/browser/e4b658f0-…",
+              "selenium": "127.0.0.1:56908" },
+      "debug_port": "56908",
+      "webdriver": "…\chrome_150\chromedriver.exe"
+  } ] }
+}</code></pre>
+<p>
+连上该端点后即可列出用户当前开着的页（实测：1 个 page，<code>start.adspower.net</code>），
+内核为 <code>Chrome/150.0.7871.47</code>。
+</p>
+<div class="box warn">
+<p><strong>落地要点：<code>debug_port</code> 每次开环境都会变</strong>（本次是 56908，非固定值），
+且只绑回环。因此必须<strong>每次接入前现查</strong>，不能缓存端点。</p>
+</div>
+
+<h3>4.2 在真实环境上开工具窗口（实测）</h3>
+<p>
+标准 Chrome 的结论不能外推到指纹浏览器 —— 它们改过内核，窗口管理与指纹注入都可能不同。
+故在真实环境上重跑了一遍全部关键判据（<code>probe-adspower-window</code>，全程零网络请求、未消耗任何 cookie）：
+</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>判据</th><th>实测结果</th></tr></thead>
+<tbody>
+<tr><td><code>createTarget({newWindow:true, background:true})</code></td><td class="ok">成功创建 ✔（标准 Chrome 的结论在其定制内核上成立）</td></tr>
+<tr><td>是否抢系统前台焦点</td><td class="ok">未抢 ✔（前台窗口标题全程不变）</td></tr>
+<tr><td>用户页 <code>hasFocus</code> / <code>visibilityState</code></td><td class="ok">false→false、hidden→hidden，均未变 ✔</td></tr>
+<tr><td><strong>新窗口指纹 vs 用户主窗口</strong></td><td class="ok"><strong>15/15 项完全一致 ✔</strong></td></tr>
+<tr><td>Playwright <code>connectOverCDP({noDefaults:true})</code></td><td class="ok">认领成功，在工具窗口内 <code>$eval</code> 提取到 3 行 ✔</td></tr>
+<tr><td>接管后用户页是否被污染</td><td class="ok"><code>hasFocus</code> false→false，未被污染 ✔</td></tr>
+<tr><td>清场</td><td class="ok"><code>closeTarget</code> 关掉自己的窗口后，用户的页仍在 ✔</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="box warn">
+<p><strong>踩到一个坑，值得记下来：</strong>第一轮比对时 <code>deviceMemory</code> 显示不一致（用户页 4 / 工具窗口 <code>undefined</code>），
+差点被判成「指纹不一致」。真因是 <code>about:blank</code> 是 opaque origin、<strong>不是安全上下文</strong>，
+而 <code>deviceMemory</code> 只在安全上下文暴露。把工具窗口导航到 <code>http://127.0.0.1</code>（localhost 属可信来源）后
+<code>isSecureContext</code> 变 true、<code>deviceMemory</code> 恢复为 4，<strong>15/15 全部一致</strong>。
+<span class="muted">教训：跨上下文比对指纹时，必须先让两侧站在同一起跑线，否则会把测量伪影当成真差异。</span></p>
+</div>
+
+<div class="box">
+<p><strong>顺带一条印证：</strong>该环境的 WebGL 指纹是 <code>Qualcomm / Adreno(TM) 616</code> —— 一个<strong>移动端 GPU</strong>，
+却跑在 <code>Win32</code> 上。这正是 AdsPower 精心构造的伪装，也直接印证了前文那条：
+我们的自建反检测（<code>navigator.plugins=[1,2,3,4,5]</code> 那套）绝不该覆盖上去。</p>
 </div>
 
 <div class="box ok">
@@ -427,16 +493,19 @@ with existing browser state.</strong>”
 
 <h2>六、尚未验证的部分</h2>
 
+<div class="box ok">
+<p><strong>原先列为待验的三项已全部实测通过</strong>（2026-08-31，真实 AdsPower 环境）：端点真实响应结构 ·
+定制内核下 <code>createTarget</code> 的行为 · 新窗口指纹一致性。详见 §4.1 / §4.2。</p>
+</div>
 <div class="box warn">
-<p><strong>必须由你配合才能验证的（AdsPower 客户端当前未运行）：</strong></p>
+<p><strong>仍未验证的：</strong></p>
 <ul>
-<li><code>local-active</code> / <code>active</code> 的<strong>真实响应结构</strong>是否与文档一致 —— 已备好只读探测脚本
-    <code>scripts/probe-adspower-attach.mjs</code>，<strong>不启动、不关闭任何环境，不加载登录态</strong></li>
-<li>AdsPower 的定制内核对 <code>Target.createTarget({newWindow:true})</code> 的行为是否与标准 Chrome 一致
-    （指纹浏览器可能改过窗口管理）</li>
-<li>AdsPower 环境里开的新窗口，其<strong>指纹是否与主窗口一致</strong>（同 profile 理论上一致，但需实证）</li>
+<li>只测了<strong>一个</strong>环境的一次开窗。多环境并行、长时间运行、环境重启后端口变更的处理均未测。</li>
+<li>AdsPower 上<strong>没跑 <code>noDefaults</code> 的 A 组对照</strong>（不加该参数会怎样）—— B 组表现与标准 Chrome 一致（false→false），
+    但严格说「AdsPower 上不加 noDefaults 也会污染」是从标准 Chrome 外推的，未在其内核上直接证实。</li>
+<li><code>Network.enable</code> 长期挂载 + 大流量下的内存增长。</li>
+<li>工具窗口导航到<strong>真实业务站点</strong>时的表现（本次只用 about:blank 与本机页，刻意避开一切网络请求）。</li>
 </ul>
-<p class="muted">验证方式：在 AdsPower 客户端手动打开一个环境，然后 <code>node scripts/probe-adspower-attach.mjs</code>。</p>
 </div>
 
 <div class="box warn">
@@ -468,10 +537,15 @@ node scripts/verify-focus-real.mjs
 node scripts/verify-nodefaults.mjs
 
 # AdsPower 只接入探测（只读；需先手动打开一个环境）
-node scripts/probe-adspower-attach.mjs</code></pre>
+node scripts/probe-adspower-attach.mjs
+
+# AdsPower 真实内核上的后台窗口 + 指纹一致性（零网络请求，测完自动清场）
+node scripts/probe-adspower-window.mjs</code></pre>
 <p class="muted">
 前四个脚本使用系统 Chrome 并创建<strong>独立临时 profile</strong>，不触碰任何真实浏览器数据；
-最后一个只发查询请求，不启动 / 不关闭环境、不加载登录态。
+后两个只作用于 AdsPower：<code>probe-adspower-attach</code> 只发查询请求；<code>probe-adspower-window</code>
+会在环境里开一个窗口，但只访问 <code>about:blank</code> 与本机 http 服务、<strong>不发任何外网请求</strong>，
+测完立即关闭并复核用户页面完好。两者都<strong>不调用 <code>start</code> / <code>stop</code></strong>，不加载登录态，故不消耗 cookie。
 </p>
 
 </main>
