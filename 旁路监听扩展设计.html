@@ -289,6 +289,15 @@
     对这类任务,从活跃降到空转是<strong>净赚、零损失</strong> —— 页面内存全部归还,重建不额外花一分钱。</p>
     <p>所以策略是:tick 一结束<strong>无条件</strong>降空转;只有槽位真不够、或下次到点还很远,才真正 closeTarget。</p>
 </div>
+<div class="box warn">
+    <p><strong>〔落地修正〕这一条实现时改了:不是无条件降,而是「离下次到点还有 idleThreshold 以上」才降。</strong>三个理由,都不是审美:</p>
+    <ul>
+        <li>间隔只有一两秒时,页面刚 blank 掉就要重新 goto —— 内存根本来不及归还,白白多付一次导航。「净赚」的前提(闲置时间足够长)在短间隔下不成立。</li>
+        <li>窗口长期停在 <code>about:blank</code>,用户点开监听窗口只看得到空白页;<code>watch-window.ts</code> 明确把「随时可以点开看看在监听什么」算作明示型无感的好处,那条就没了。</li>
+        <li>现有回归断言正是靠「窗口 URL 含目标地址」找我们的窗口的 —— 无条件 blank 会让它随机找不到。<strong>断言会飘,恰恰说明这个行为用户看得见。</strong></li>
+    </ul>
+    <p>缺省:10 秒以上才降空转,120 秒以上才真正释放(地板值防止任务栏图标每分钟闪一次,那也是一种打扰),两者都随实测重建耗时上浮。</p>
+</div>
 
 <h3>置换算法:这里能做到理论最优</h3>
 <p>一般缓存置换要用 LRU <strong>猜</strong>未来。但这里未来是<strong>已知的</strong> —— 每个任务的间隔固定,
@@ -298,8 +307,8 @@
 <h3>释放判据不是「没在用」,而是「闲置时长 &gt; 重建成本」</h3>
 <p>任务间隔 10 秒而重建要 3 秒时,立刻释放等于把 30% 的时间烧在重建上。故:</p>
 <ul>
-    <li>tick 结束 → <strong>立刻降空转</strong>(无成本,无条件做)</li>
-    <li>下次到点 &gt; 阈值 → 才真正释放</li>
+    <li>tick 结束,离下次到点 &gt; 空转阈值 → 降空转(见上方落地修正:<strong>不是无条件</strong>)</li>
+    <li>离下次到点 &gt; 释放阈值 → 才真正 closeTarget</li>
 </ul>
 <p>阈值<strong>不拍脑袋</strong>:启动时实测一次 createTarget→可提取的真实耗时,取其若干倍,并把实测值打进日志供调优。</p>
 
@@ -362,7 +371,7 @@
         <tr><td><code>core/watch-download.ts</code></td><td>per-target <code>Fetch</code> 下载捕获</td>
             <td>第 3 步落地。与窗口同寿命但自成一事,故未并进窗口层</td></tr>
         <tr><td><code>core/window-pool.ts</code></td><td>三态窗口池:借 / 还 / 降级 / 置换</td>
-            <td>第 4 步落地,管的是<strong>多个</strong> <code>watch-window</code> 槽位与租约。第 3 步不预建 —— 只有一个槽位时,池里没有可置换的东西</td></tr>
+            <td><strong>第 4 步已落地</strong>,管的是<strong>多个</strong> <code>watch-window</code> 槽位与租约。第 3 步不预建 —— 只有一个槽位时,池里没有可置换的东西</td></tr>
         <tr><td><code>core/watch-task.ts</code></td><td>借窗 → goto → extract → diff → 落盘 → 还窗</td>
             <td>持有该任务的 diff 状态与输出目录</td></tr>
         <tr><td><code>core/watch-scheduler.ts</code></td><td>按 nextDue 排队、限并发 tick</td>
@@ -387,10 +396,15 @@
         且<strong>连续多轮 0 行</strong>才升级为醒目告警。需改 renderer + rebuild + 重启应用。</li>
     <li><strong>拆内核,行为不变</strong> —— 抽出 host / pool / task,<code>PassiveWatcher</code> 变门面。
         <strong>不加任何新能力</strong>,验收 = 那 4 个脚本原样全过。</li>
-    <li><strong>窗口池三态 + 回收</strong> —— 状态机、租约引用计数、Belady 置换、闲置阈值自适应。
-        四个坑一次处理:下载捕获期间打 busy 标记不可回收 · <code>beforeunload</code> 自动 dismiss ·
+    <li><strong>窗口池三态 + 回收</strong> ✅ <strong>已落地</strong>(<code>core/window-pool.ts</code>)—— 状态机、租约引用计数、Belady 置换、闲置阈值自适应。
+        四个坑一次处理:下载捕获期间打 busy 标记不可回收 · <code>beforeunload</code> 自动 <strong>accept</strong> ·
         用户关掉池化窗口只让槽位失效<strong>不停任务</strong> · 租约竞态用引用计数而非状态位。
-        新增 <code>verify-window-pool.mjs</code>。</li>
+        <code>verify-window-pool.mjs</code> 离线 16 项 + 真 Chrome 在线 13 项全过。
+        <br><strong>〔落地订正〕</strong>本条原写 <code>beforeunload</code> 自动 <em>dismiss</em>,方向是反的:dismiss = 「留在本页」,
+        而回收那一次 <code>goto about:blank</code> 正会触发它 —— 等于自己把回收堵死。必须 <strong>accept</strong>(= 离开本页),
+        其余 alert/confirm/prompt 才取 dismiss 这一侧。实测中该弹窗确实弹出并被 accept,回收耗时 60 余毫秒。
+        另一处偏离见 §三 落地修正(空转降级改为阈值门控);「这轮要不要先导航」也没记标志位,
+        改为<strong>读当前 URL 判空白页</strong> —— 标志位会在上一轮 goto 失败或页面自己跳走时说谎。</li>
     <li><strong>多任务</strong> —— <code>watch-tasks.json</code> + scheduler + 每任务独立输出目录
         (<code>watch/&lt;任务id&gt;/</code>,下载子目录也隔离,否则跨任务 dedupe 撞名)。
         <code>activeWatcher</code> 换成 <code>WatchManager</code>,IPC 扩为增删改查 + 起停,

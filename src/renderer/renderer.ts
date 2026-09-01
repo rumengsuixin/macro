@@ -252,6 +252,7 @@ interface ElectronAPI {
         extract: unknown;
         intervalMs: number;
         refresh?: 'reload' | 'none';
+        allowRecycle?: boolean;
         external: unknown;
         downloadPattern?: string;
         rowKey?: string;
@@ -3235,6 +3236,8 @@ const watchReload = byId<HTMLInputElement>('watch-reload');
 const watchExtract = byId<HTMLTextAreaElement>('watch-extract');
 const watchDownload = byId<HTMLInputElement>('watch-download');
 const watchRowKey = byId<HTMLInputElement>('watch-rowkey');
+const watchRecycle = byId<HTMLInputElement>('watch-recycle');
+const watchRecycleWrap = byId<HTMLElement>('watch-recycle-wrap');
 const watchRowProfile = byId<HTMLDivElement>('watch-row-profile');
 const watchRowEndpoint = byId<HTMLDivElement>('watch-row-endpoint');
 const watchCopyExtractBtn = byId<HTMLButtonElement>('watch-copy-extract');
@@ -3248,6 +3251,14 @@ const watchEvents = byId<HTMLDivElement>('watch-events');
 watchTitle.addEventListener('click', () => {
     watchPanel.classList.toggle('collapsed');
 });
+
+/**
+ * 「允许回收窗口」只在**关掉每轮刷新**时才问人。
+ * 勾着每轮刷新时页面本来每轮都重新载入,回收零损失,程序自己就能定 —— 不必占用户一次判断。
+ */
+function syncWatchRecycleRow(): void {
+    watchRecycleWrap.style.display = watchReload.checked ? 'none' : '';
+}
 
 /** 按接入方式显隐「环境编号 / 调试端点」——两者互斥,同时显示只会让人填错 */
 function syncWatchProviderRows(): void {
@@ -3270,6 +3281,7 @@ function saveWatchForm(): void {
                 extract: watchExtract.value,
                 download: watchDownload.value,
                 rowKey: watchRowKey.value,
+                recycle: watchRecycle.checked,
             })
         );
     } catch {
@@ -3291,6 +3303,7 @@ function loadWatchForm(): void {
         if (typeof v.extract === 'string') watchExtract.value = v.extract;
         if (typeof v.download === 'string') watchDownload.value = v.download;
         if (typeof v.rowKey === 'string') watchRowKey.value = v.rowKey;
+        if (typeof v.recycle === 'boolean') watchRecycle.checked = v.recycle;
     } catch {
         /* 坏数据不该让面板起不来 */
     }
@@ -3383,6 +3396,9 @@ watchStartBtn.addEventListener('click', async () => {
         extract: extractCfg as never,
         intervalMs: seconds * 1000,
         refresh: watchReload.checked ? 'reload' : 'none',
+        // 每轮刷新的任务回收零损失,直接给 true;不刷新的任务只有本人知道页面状态能不能从网址重建,
+        // 故取他勾的那一格,缺省落在「不回收」这一侧。
+        allowRecycle: watchReload.checked || watchRecycle.checked,
         downloadPattern,
         rowKey: watchRowKey.value.trim(),
         external: {
@@ -3423,8 +3439,10 @@ watchOpenDirBtn.addEventListener('click', () => {
 function setupWatchPanel(): void {
     loadWatchForm();
     syncWatchProviderRows();
+    syncWatchRecycleRow();
     renderWatchStatus(null);
     watchProvider.addEventListener('change', syncWatchProviderRows);
+    watchReload.addEventListener('change', syncWatchRecycleRow);
     [
         watchProvider,
         watchProfileId,
@@ -3434,6 +3452,7 @@ function setupWatchPanel(): void {
         watchExtract,
         watchReload,
         watchRowKey,
+        watchRecycle,
     ].forEach(
         (el) => el.addEventListener('change', saveWatchForm)
     );

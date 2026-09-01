@@ -2934,6 +2934,10 @@
                                 <input type="checkbox" id="watch-reload" checked />
                                 <span>每轮刷新页面</span>
                             </label>
+                            <label class="bc-check" id="watch-recycle-wrap" style="width:auto;flex:none;display:none" title="间隔期间把监听窗口降成空白页甚至关掉,到点再重开,少占内存。仅当此页刷新后内容不变时才可勾选;实时告警流、聊天工单这类靠推送累积的页面,以及筛选条件/翻到第几页不写在网址里的页面,勾了会静默丢数据。勾着「每轮刷新页面」时本来每轮都重新载入,回收零损失,所以那时不需要这一项">
+                                <input type="checkbox" id="watch-recycle" />
+                                <span>允许回收窗口</span>
+                            </label>
                         </div>
                         <div class="watch-field">
                             <label for="watch-rowkey">行键字段</label>

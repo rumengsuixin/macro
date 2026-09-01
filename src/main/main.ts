@@ -695,6 +695,8 @@ function registerIpc(): void {
                 extract: WatchOptions['extract'];
                 intervalMs: number;
                 refresh?: WatchOptions['refresh'];
+                /** 两轮之间允不允许把监听窗口收走(不填时按 refresh 推) */
+                allowRecycle?: boolean;
                 external: WatchOptions['external'];
                 /** 下载捕获的地址通配;留空 = 不碰下载 */
                 downloadPattern?: string;
@@ -713,6 +715,7 @@ function registerIpc(): void {
                 extract: opts.extract,
                 intervalMs: opts.intervalMs,
                 refresh: opts.refresh,
+                allowRecycle: opts.allowRecycle,
                 rowKey: opts.rowKey,
                 outFile: path.join(watchDir, `watch-${stamp}.jsonl`),
                 // 目录固定在 watch/downloads 下,不让用户填路径:填错路径是穿越与误写的第一来源,

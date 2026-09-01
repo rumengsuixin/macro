@@ -121,26 +121,47 @@ async function onDownloadPaused(
     }
 }
 
+/** 下载捕获的把手。窗口池要靠 `isBusy()` 知道「这扇窗现在不能回收」 */
+export interface WatchDownloadCapture {
+    /**
+     * 还有没有字节没落完盘。
+     *
+     * 这不是可有可无的状态位:窗口池会在任务两轮之间把窗口降空转甚至关掉,
+     * 而下载是**跨轮次**的异步过程 —— 正抓着的时候把窗口 blank 掉,那个文件就残了,
+     * 而且残得悄无声息(不报错,只是文件短了一截)。
+     */
+    isBusy(): boolean;
+}
+
 /**
  * 在**某一个 target 的 session** 上开启下载捕获。
  * 只挂在这个 session 上,所以用户在别的标签页下载什么都不经过这里。
+ *
+ * 返回的把手要留着:窗口一旦被回收重建,它就作废了,必须在新窗口上重新开一次
+ * (忘了这件事的表现是「回收之后下载再也抓不到」,而且不报错)。
  */
 export async function enableDownloadCapture(
     sess: CDPSession,
     cfg: WatchDownloadConfig,
     onDownload?: (info: WatchDownloadInfo) => void
-): Promise<void> {
+): Promise<WatchDownloadCapture> {
     // 空模式或 `*` 会把监听页自己的全部响应一并掐掉,等于自杀。宁可不开,也不能开成这样。
     const pattern = (cfg.urlPattern || '').trim();
     if (!pattern || pattern === '*') {
         logError('旁路监听:下载捕获需要一个具体的地址通配(不能为空、也不能是 *),已跳过下载捕获。');
-        return;
+        return { isBusy: () => false };
     }
+    // 在飞的捕获数:落盘是异步的,这个计数就是「这扇窗现在能不能被回收」的唯一依据。
+    let inflight = 0;
     sess.on('Fetch.requestPaused', (e) => {
-        void onDownloadPaused(sess, cfg.dir, e as FetchPausedEvent, onDownload);
+        inflight++;
+        void onDownloadPaused(sess, cfg.dir, e as FetchPausedEvent, onDownload).finally(() => {
+            inflight--;
+        });
     });
     await sess.send('Fetch.enable', {
         patterns: [{ urlPattern: pattern, requestStage: 'Response' }],
     });
     logInfo(`旁路监听:已开启下载捕获,文件将存到 ${cfg.dir}(不经过你的下载目录)。`);
+    return { isBusy: () => inflight > 0 };
 }

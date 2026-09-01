@@ -49,6 +49,16 @@ export interface WatchTaskOptions {
     rowKey?: string;
     /** 每轮采集前的刷新方式 */
     refresh?: WatchRefreshMode;
+    /**
+     * 两轮之间**允不允许把窗口收走**(降空转 / 关掉,到点再重建)。
+     *
+     * 不填时按 refresh 推:`reload` 的任务本来每轮就要重新导航,回收零损失 → 自动 true;
+     * `none` 的任务缺省 false —— 判据不是「refresh 是什么」,而是**页面当前状态能不能只凭 URL 重建**,
+     * 而这三类页面重建 = 静默丢数据:累积型(推送 append 的告警流/聊天工单)、
+     * 瞬时事件(几秒即消失的弹窗气泡)、状态不在 URL 里(筛选条件/tab/滚动懒加载)。
+     * 程序判断不了业务语义,所以缺省取不安全的那一侧,由知道答案的人手动打开。
+     */
+    allowRecycle?: boolean;
     /** 变化记录落盘路径(JSONL)。不传 = 只回调不落盘 */
     outFile?: string;
     /** 单轮采集的超时(毫秒),缺省 60 秒 */
@@ -117,16 +127,26 @@ export class WatchTask {
         return this.opts.url;
     }
 
+    /** 这个任务的窗口能不能被窗口池回收(见 WatchTaskOptions.allowRecycle) */
+    get allowRecycle(): boolean {
+        return this.opts.allowRecycle ?? (this.opts.refresh ?? 'reload') === 'reload';
+    }
+
     /**
      * 跑一轮:刷新 → 提取 → 比对 → 回调/落盘。
      * **任何异常都不终止监听**,只记录 —— 故本方法不抛,调用方照常排下一轮。
+     *
+     * @param page 这一轮借到的窗口。任务不持有窗口,每轮由调用方递进来。
+     * @param opts.mustNavigate 这扇窗的内容接不上上一轮(新建的,或刚从 about:blank 唤回)。
+     *   为真时**即使 `refresh: none` 也必须导航** —— 否则就是对着一张空白页采集,
+     *   得到 0 行,而 0 行和「数据真的空了」在指纹上一模一样,错得悄无声息。
      */
-    async runOnce(page: Page): Promise<void> {
+    async runOnce(page: Page, opts: { mustNavigate?: boolean } = {}): Promise<void> {
         const at = new Date().toISOString();
         try {
             const timeout =
                 this.opts.timeoutMs && this.opts.timeoutMs > 0 ? this.opts.timeoutMs : DEFAULT_ROUND_TIMEOUT_MS;
-            if ((this.opts.refresh ?? 'reload') === 'reload') {
+            if ((this.opts.refresh ?? 'reload') === 'reload' || opts.mustNavigate) {
                 await page.goto(this.opts.url, { waitUntil: 'domcontentloaded', timeout });
             }
             const rows = await extract(page, this.opts.extract);

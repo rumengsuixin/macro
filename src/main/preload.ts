@@ -39,6 +39,8 @@ export interface WatchStartInput {
     extract: WatchOptions['extract'];
     intervalMs: number;
     refresh?: WatchOptions['refresh'];
+    /** 两轮之间允不允许把监听窗口收走(降空白页甚至关掉,到点重建) */
+    allowRecycle?: boolean;
     external: WatchOptions['external'];
     downloadPattern?: string;
     /** 行键字段名:用哪个字段认「同一行」,从而识别出改值;留空只认得出增删 */
