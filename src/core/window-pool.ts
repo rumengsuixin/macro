@@ -154,6 +154,11 @@ export class WindowPool {
     /** 实测的重建耗时。取历次最大值 —— 偏大只是少回收几次,偏小会让每轮都在重建上烧时间 */
     private rebuildCostMs = INITIAL_REBUILD_COST_MS;
     private overCapacityWarned = false;
+    /**
+     * 正在收尾。收尾会把窗口一扇扇关掉,此时若有一次「降空转」的 goto 还在飞,
+     * 它**必然**失败 —— 那不是故障,不该在用户点「停止」时凭空多一条红字。
+     */
+    private closing = false;
 
     constructor(host: WatchHost, opts: WindowPoolOptions = {}) {
         this.host = host;
@@ -281,6 +286,9 @@ export class WindowPool {
      * 再按容量做 Belady 置换。**在租的、忙的、不允许回收的一律不动。**
      */
     async reclaim(now: number = Date.now()): Promise<void> {
+        if (this.closing) {
+            return; // 都要关光了,没有「回收」可言
+        }
         for (const slot of [...this.slots.values()]) {
             if (!this.recyclable(slot)) {
                 continue;
@@ -301,6 +309,7 @@ export class WindowPool {
 
     /** 收尾:关掉**我们自己开的**全部窗口。用户的窗口一扇都不碰 */
     async closeAll(): Promise<void> {
+        this.closing = true;
         for (const slot of [...this.slots.values()]) {
             await this.drop(slot);
         }
@@ -379,7 +388,14 @@ export class WindowPool {
             logInfo('旁路监听:窗口暂时降为空转(已归还页面内存,下轮到点再载入)。');
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            // blank 不掉的页面(卡在 unload、或已经被关)留着也没用,直接释放,下轮重开。
+            // 收尾途中、或窗口已经被关掉:这次 goto 注定失败,是预期内的,静静释放即可。
+            // 真机实测踩到过 —— 一轮刚采完就点停止,面板上凭空多一条「降空转失败」的红字,
+            // 而那扇窗恰恰是正在被我们自己关掉的。
+            if (this.closing || slot.win.isClosed()) {
+                await this.drop(slot);
+                return;
+            }
+            // blank 不掉的页面(卡在 unload)留着也没用,直接释放,下轮重开。
             logError(`旁路监听:窗口降空转失败,改为关掉它下轮重开:${msg}`);
             await this.drop(slot);
         }
