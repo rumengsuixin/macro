@@ -74,13 +74,15 @@ const 动作 = {
         return `删掉一行 ${r.no}`;
     },
     blank() {
-        // 「有行但字段全空」——专治静默失败的那条告警,行数看着正常、其实什么也没采到
+        // 「有行但字段全空」——专治静默失败的那条告警,行数看着正常、其实什么也没采到。
+        // 必须连订单号一起清:那条判据要求**每一行的每个字段都空**,留一列有值就不算空采集。
         rows.forEach((r) => {
+            r.no = '';
             r.name = '';
             r.amount = '';
             r.status = '';
         });
-        return '把所有行的字段值清空了(行还在)';
+        return '把所有行的所有字段清空了(行还在,连订单号也空)';
     },
     clear() {
         rows = [];
@@ -176,7 +178,7 @@ ${trs}
         <button data-op="status">改一行状态</button>
         <button data-op="add">新增一行</button>
         <button data-op="remove">删掉一行</button>
-        <button data-op="blank">字段全清空(留行)</button>
+        <button data-op="blank" title="连订单号一起清空 —— 空采集告警的判据是「每一行的每个字段都空」,留一列有值就不算">所有字段清空(留行)</button>
         <button data-op="clear">清空整张表</button>
         <button data-op="reset">重置为 5 行</button>
         <button data-op="auto">自动变化:${autoTimer ? '关掉' : '打开'}</button>
