@@ -205,7 +205,7 @@
 <main>
 
 <h1>旁路监听扩展设计</h1>
-<p class="sub">多任务 · 三态窗口池 · 差分驱动的深度 —— 2026-08-31 设计稿，尚未实施</p>
+<p class="sub">多任务 · 三态窗口池 · 差分驱动的深度 —— 2026-08-31 设计稿，第 0~4 步已落地、第 5 步前置已实测</p>
 
 <div class="box">
     <p><strong>一句话</strong>:把旁路监听从「一次盯一个页面的小工具」变成「能盯一批页面、且平时几乎不占资源的常驻哨兵」,
@@ -408,7 +408,20 @@
     <li><strong>多任务</strong> —— <code>watch-tasks.json</code> + scheduler + 每任务独立输出目录
         (<code>watch/&lt;任务id&gt;/</code>,下载子目录也隔离,否则跨任务 dedupe 撞名)。
         <code>activeWatcher</code> 换成 <code>WatchManager</code>,IPC 扩为增删改查 + 起停,
-        <strong>保留现有三个 handler 语义映射到「默认任务」</strong>让 <code>verify-watch-ipc</code> 继续过。UI 改任务列表。</li>
+        <strong>保留现有三个 handler 语义映射到「默认任务」</strong>让 <code>verify-watch-ipc</code> 继续过。UI 改任务列表。
+        <br><strong>〔前置实测〕</strong><code>verify-watch-multi.mjs</code> 15/0(真 Chrome),把动手前的两块未知地基钉死了:
+        <br>· <strong>多扇窗各自满速</strong> —— 一条连接开两扇自己的窗,两扇<em>同时</em>都是 30/30 次定时器 + rAF 在跑,
+        即 <code>Emulation.setFocusEmulationEnabled</code> 的 target 级隔离对 N 个 target 同样成立(此前只验过 1 个);
+        两扇窗是各自独立的浏览器窗口,关掉一扇不牵连另一扇(<code>closed-active</code> 只落在被关的那个槽位)。
+        <br>· <strong>监听连接与回放连接互不污染</strong> —— 回放式 <code>connectOverCDP</code>(<em>不带</em> <code>noDefaults</code>)
+        接进同一台浏览器后,监听窗口仍满速、监听照常出快照、监听窗口的下载仍由我们接走且不落用户目录;
+        先后拆任一条连接都不影响另一条。<code>开发计划.md</code> 里那条「验证前不要同时开这两条路」就此了结。
+        <br>· <strong>但查出一条真风险</strong>:回放连接的 <code>pages()</code> 里<strong>看得见监听窗口</strong>,
+        而 <code>connectExternalBrowser</code> 挑「第一个 http(s) 页」的顺序<strong>不稳定</strong>
+        (两次实测分别挑中用户页与监听窗口)—— 同时开两条路时,回放可能把监听窗口当目标页去驱动。
+        本步须让回放侧显式排除我们自己开的窗(监听窗口的 targetId 是已知的,不该靠运气)。
+        <br>· 另复现一条既有的回放侧行为:回放连接在场时,<strong>用户自己的下载</strong>会被它按浏览器级设置接管 ——
+        与监听无关,但同时开两条路时用户会感知到,属本步要在文档里讲清的边界。</li>
     <li><strong>深度</strong> —— <code>maxPages</code>(缺省 1)+ 差分下钻(只对 <code>diff.added/changed</code> 的行开详情页,
         <strong>借同一槽位</strong>不额外开窗,复用 <code>resume-store</code> 形状)。
         加<strong>单轮耗时预算</strong>:超了停止本轮下钻并<strong>明确告警说明这轮没钻完</strong> ——

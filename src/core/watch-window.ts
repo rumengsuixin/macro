@@ -150,6 +150,12 @@ export class WatchWindow {
         if (!this.host.isAlive()) {
             return;
         }
+        // 用户自己把这扇窗关掉的情形:target 早已不存在,再发 closeTarget 只会换来
+        // 「No target with given id found」,然后被下面的 catch 写成一条「关闭失败,请手动关闭」——
+        // 而那扇窗恰恰是已经关好了的。同上一条,不存在的东西不必再关。
+        if (this.page.isClosed()) {
+            return;
+        }
         try {
             const s = await this.host.newBrowserSession();
             await s.send('Target.closeTarget', { targetId: this.targetId });
