@@ -2936,6 +2936,10 @@
                             </label>
                         </div>
                         <div class="watch-field">
+                            <label for="watch-rowkey">行键字段</label>
+                            <input type="text" id="watch-rowkey" placeholder="留空 = 只认得出新增/删除;例:订单号" title="用哪个字段认「这是同一行」,从而说得出「某一行的某个字段从什么变成了什么」。要填订单号、详情链接这类每轮都不变的稳定标识;填成「更新时间」这类每轮都变的字段会让每行都被当成新行,反而更糟" />
+                        </div>
+                        <div class="watch-field">
                             <label for="watch-download">下载捕获</label>
                             <input type="text" id="watch-download" placeholder="留空 = 不碰下载;例:*export*" title="监听页触发的下载会被直接接走存到记录目录的 downloads 子目录,不经过你的下载目录。必须填只圈得住下载地址的通配,不能填 *(那会把页面自身的响应也掐掉)" />
                         </div>

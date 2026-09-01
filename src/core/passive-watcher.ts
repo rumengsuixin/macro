@@ -60,8 +60,14 @@ export interface WatchOptions {
     outFile?: string;
     /** 单轮采集的超时(毫秒),缺省 60 秒 */
     timeoutMs?: number;
-    /** 每轮采集完都回调(无论有没有变化) */
-    onSnapshot?: (info: { at: string; rows: ExtractRow[]; changed: boolean }) => void;
+    /**
+     * 连续多少轮「什么也没采到」就升级为告警,缺省 3。
+     * 不在第一轮就报是因为 0 行**可能是合法的**(列表真的空了、还没到货);
+     * 但连着好几轮都空,就不该再和正常轮次长得一模一样。设为 0 或负数 = 不报。
+     */
+    emptyAlertRounds?: number;
+    /** 每轮采集完都回调(无论有没有变化)。empty = 这一轮什么也没采到(0 行,或采到行但字段全空) */
+    onSnapshot?: (info: { at: string; rows: ExtractRow[]; changed: boolean; empty: boolean }) => void;
     /** 仅在数据发生变化时回调。`diff` 给出「哪行哪个字段从什么变成什么」,首轮基线时为 null */
     onChange?: (info: {
         at: string;
@@ -108,6 +114,8 @@ export interface WatchStatus {
     lastError: string | null;
     /** 最近一轮的行数 */
     lastRowCount: number;
+    /** 连续「什么也没采到」的轮次(采到东西即清零) */
+    consecutiveEmpty: number;
 }
 
 /** `Fetch.requestPaused` 事件里我们用得上的那几个字段 */
@@ -177,6 +185,8 @@ export class PassiveWatcher {
     private pageSession: CDPSession | null = null;
     /** 是否已就「疑似登录失效」提醒过(避免每轮重复刷) */
     private loginWarned = false;
+    /** 是否已就「连续空采集」提醒过(避免每轮重复刷,采到东西后复位) */
+    private emptyWarned = false;
     private stopFn: (() => Promise<void>) | null = null;
     private timer: NodeJS.Timeout | null = null;
     private stopped = false;
@@ -192,6 +202,7 @@ export class PassiveWatcher {
         consecutiveErrors: 0,
         lastError: null,
         lastRowCount: 0,
+        consecutiveEmpty: 0,
     };
 
     constructor(opts: WatchOptions) {
@@ -423,6 +434,7 @@ export class PassiveWatcher {
             }
             const rows = await extract(this.page, this.opts.extract);
             this.checkLoginState(rows);
+            const empty = this.checkEmptyHarvest(rows);
             const fp = fingerprint(rows);
             const changed = this.lastFp !== null && fp !== this.lastFp;
             const isFirst = this.lastFp === null;
@@ -460,7 +472,7 @@ export class PassiveWatcher {
 
             this.lastFp = fp;
             this.lastPrint = rows;
-            this.opts.onSnapshot?.({ at, rows, changed });
+            this.opts.onSnapshot?.({ at, rows, changed, empty });
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             this.status.consecutiveErrors++;
@@ -521,6 +533,52 @@ export class PassiveWatcher {
             this.loginWarned = false;
             logInfo('旁路监听:页面已回到目标地址,监听恢复正常。');
         }
+    }
+
+    /**
+     * 空采集的识别与提醒 —— 治「静默失败」。
+     *
+     * 采不到东西时,面板上是「采集完成(0 行,无变化)」,与一切正常的轮次**一字不差**。
+     * 于是监听可以整夜跑在一条早就失效的规则上,而用户以为「一直没变化」。
+     * (实测踩过:采集规则还是别的站留下的模板,每轮 0 行,看起来一切安好。)
+     *
+     * 判「什么也没采到」用两条,任一成立即算空:
+     *   · 一行都没有 —— list 类模式下最常见的「选择器没命中」。
+     *   · 采到了行,但**每一行的每个字段都是空的** —— 容器命中了、字段选择器没命中,
+     *     以及 single 模式的典型形态(它无论如何都会返回一行,只看行数永远发现不了问题)。
+     *
+     * 不在第一轮就报:0 行**可能是合法的**(列表真的空了)。连续 `emptyAlertRounds` 轮(缺省 3)
+     * 才升级为告警,且只报一次 —— 采到东西后自动复位,下次再空还会再报。
+     * 登录失效已由 checkLoginState 归因得更具体,那条报过了这里就不再重复刷。
+     *
+     * @returns 这一轮是不是「什么也没采到」
+     */
+    private checkEmptyHarvest(rows: ExtractRow[]): boolean {
+        const empty =
+            rows.length === 0 ||
+            rows.every((r) => Object.values(r).every((v) => String(v ?? '').trim() === ''));
+        if (!empty) {
+            if (this.emptyWarned) {
+                this.emptyWarned = false;
+                logInfo('旁路监听:又采到数据了,空采集告警解除。');
+            }
+            this.status.consecutiveEmpty = 0;
+            return false;
+        }
+        this.status.consecutiveEmpty++;
+        const threshold = this.opts.emptyAlertRounds ?? 3;
+        // loginWarned 时不重复报:那条已经说清了「是登录态失效」,比这条泛泛的更有用。
+        if (threshold > 0 && !this.emptyWarned && !this.loginWarned && this.status.consecutiveEmpty >= threshold) {
+            this.emptyWarned = true;
+            const msg =
+                `已连续 ${this.status.consecutiveEmpty} 轮什么也没采到` +
+                (rows.length === 0 ? '(0 行)' : `(${rows.length} 行,但字段全是空的)`) +
+                '。若目标页确有数据,多半是采集规则没命中当前页面 —— ' +
+                '请核对选择器是不是别的站留下的、页面是否需要更长加载时间。';
+            logError('旁路监听:' + msg);
+            this.opts.onError?.(msg);
+        }
+        return true;
     }
 
     /**

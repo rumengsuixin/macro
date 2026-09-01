@@ -67,7 +67,7 @@ const IDS = [
     'watch-url', 'watch-interval', 'watch-reload', 'watch-extract',
     'watch-row-profile', 'watch-row-endpoint', 'watch-copy-extract',
     'watch-start', 'watch-stop', 'watch-open-dir', 'watch-status', 'watch-status-text', 'watch-events',
-    'watch-download',
+    'watch-download', 'watch-rowkey',
 ];
 const missing = IDS.filter((id) => !html.includes(`id="${id}"`));
 check(missing.length === 0, IDS.length + ' 个元素 id 都在 index.html 里', missing.length ? '缺:' + missing.join('、') : '');
@@ -78,6 +78,18 @@ check(preload.includes('downloadPattern?: string;'), 'preload 类型带上了它
 check(main.includes("path.join(watchDir, 'downloads')"), '主进程把落盘目录钉死在 watch/downloads(不让用户填路径)');
 check(main.includes('watch-update'), '捕获到下载有推送回 UI 的通道');
 check(renderer.includes("info.kind === 'download'"), '渲染层认得 download 这类事件');
+
+console.log('\n【三c】行键与空采集这两条新支线也四段贯通');
+// 行键:填错(选了每轮都变的字段)比不填更糟,所以输入框必须带说明,不能只是个光秃秃的框
+check(renderer.includes('rowKey: watchRowKey.value.trim(),'), '渲染层把行键传了下去');
+check(preload.includes('rowKey?: string;'), 'preload 类型带上了它');
+check(main.includes('rowKey: opts.rowKey,'), '主进程把它交给了监听内核');
+check(/id="watch-rowkey"[^>]*title="/.test(html), '行键输入框带了说明(填错比不填更糟,不能只给个光秃秃的框)');
+// 空采集:这条链断了就退回「静默失败」——采不到东西时面板与正常轮次一字不差
+check(watcher.includes('checkEmptyHarvest'), '内核判「什么也没采到」');
+check(main.includes('empty: info.empty,'), '主进程把 empty 推给了 UI');
+check(renderer.includes('info.empty'), '渲染层据此把措辞说得和正常轮次不一样');
+check(renderer.includes('consecutiveEmpty'), '状态行也显示连续空采集轮次');
 
 console.log('\n【四】安全底线(改坏了就等于在用户浏览器里乱来)');
 check(watcher.includes('noDefaults: true'), '监听连接用 noDefaults —— 否则会接管用户自己的下载');

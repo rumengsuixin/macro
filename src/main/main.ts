@@ -727,6 +727,8 @@ function registerIpc(): void {
                             kind: info.changed ? 'change' : 'tick',
                             at: info.at,
                             rows: info.rows,
+                            // 「什么也没采到」必须让 UI 说得和正常轮次不一样,否则静默失败看起来一切安好
+                            empty: info.empty,
                             status: watcher.getStatus(),
                         });
                     }

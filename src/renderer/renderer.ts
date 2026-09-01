@@ -270,6 +270,8 @@ interface WatchStatusView {
     consecutiveErrors: number;
     lastError: string | null;
     lastRowCount: number;
+    /** 连续「什么也没采到」的轮次 */
+    consecutiveEmpty: number;
 }
 
 /** 监听推送事件:每轮一条,UI 据此显示「还活着」而不只是「变了才有反应」 */
@@ -277,6 +279,8 @@ interface WatchUpdateView {
     kind: 'tick' | 'change' | 'error' | 'download';
     at: string;
     rows?: unknown[];
+    /** 这一轮什么也没采到(0 行,或采到行但字段全空) */
+    empty?: boolean;
     message?: string;
     status: WatchStatusView;
 }
@@ -3230,6 +3234,7 @@ const watchInterval = byId<HTMLInputElement>('watch-interval');
 const watchReload = byId<HTMLInputElement>('watch-reload');
 const watchExtract = byId<HTMLTextAreaElement>('watch-extract');
 const watchDownload = byId<HTMLInputElement>('watch-download');
+const watchRowKey = byId<HTMLInputElement>('watch-rowkey');
 const watchRowProfile = byId<HTMLDivElement>('watch-row-profile');
 const watchRowEndpoint = byId<HTMLDivElement>('watch-row-endpoint');
 const watchCopyExtractBtn = byId<HTMLButtonElement>('watch-copy-extract');
@@ -3264,6 +3269,7 @@ function saveWatchForm(): void {
                 reload: watchReload.checked,
                 extract: watchExtract.value,
                 download: watchDownload.value,
+                rowKey: watchRowKey.value,
             })
         );
     } catch {
@@ -3284,6 +3290,7 @@ function loadWatchForm(): void {
         if (typeof v.reload === 'boolean') watchReload.checked = v.reload;
         if (typeof v.extract === 'string') watchExtract.value = v.extract;
         if (typeof v.download === 'string') watchDownload.value = v.download;
+        if (typeof v.rowKey === 'string') watchRowKey.value = v.rowKey;
     } catch {
         /* 坏数据不该让面板起不来 */
     }
@@ -3320,6 +3327,9 @@ function renderWatchStatus(status: WatchStatusView | null): void {
     ];
     if (status.consecutiveErrors > 0) {
         parts.push('连续出错 ' + status.consecutiveErrors + ' 次');
+    }
+    if (status.consecutiveEmpty > 0) {
+        parts.push('连续 ' + status.consecutiveEmpty + ' 轮没采到数据');
     }
     watchStatusText.textContent = parts.join(' · ');
 }
@@ -3374,6 +3384,7 @@ watchStartBtn.addEventListener('click', async () => {
         intervalMs: seconds * 1000,
         refresh: watchReload.checked ? 'reload' : 'none',
         downloadPattern,
+        rowKey: watchRowKey.value.trim(),
         external: {
             provider: watchProvider.value,
             apiBase: '', // 留空 = 自动探测 AdsPower 真实端口
@@ -3414,7 +3425,16 @@ function setupWatchPanel(): void {
     syncWatchProviderRows();
     renderWatchStatus(null);
     watchProvider.addEventListener('change', syncWatchProviderRows);
-    [watchProvider, watchProfileId, watchEndpoint, watchUrlInput, watchInterval, watchExtract, watchReload].forEach(
+    [
+        watchProvider,
+        watchProfileId,
+        watchEndpoint,
+        watchUrlInput,
+        watchInterval,
+        watchExtract,
+        watchReload,
+        watchRowKey,
+    ].forEach(
         (el) => el.addEventListener('change', saveWatchForm)
     );
     window.electronAPI.onWatchUpdate((info) => {
@@ -3426,6 +3446,11 @@ function setupWatchPanel(): void {
             appendWatchEvent(t + ' ⬇ ' + (info.message || '捕获到下载'), 'we-download');
         } else if (info.kind === 'change') {
             appendWatchEvent(t + ' ⚡ 数据变化(' + n + ' 行)', 'we-change');
+        } else if (info.empty) {
+            // 静默失败就发生在这一行:采不到东西时若仍说「采集完成,无变化」,
+            // 与一切正常的轮次一字不差,用户会对着失效的规则跑一整夜。
+            const why = n === 0 ? '0 行' : n + ' 行,但字段全是空的';
+            appendWatchEvent(t + ' ⚠ 什么也没采到(' + why + ')—— 若目标页确有数据,多半是采集规则没命中', 'we-error');
         } else {
             appendWatchEvent(t + ' 采集完成(' + n + ' 行,无变化)', 'we-tick');
         }
