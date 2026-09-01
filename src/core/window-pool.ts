@@ -307,6 +307,18 @@ export class WindowPool {
         await this.enforceCapacity();
     }
 
+    /**
+     * 只关**某一个任务**的那扇窗,同池里别的任务一扇不碰。
+     * 多任务下停单个任务走这里 —— 用 closeAll 会把同一台浏览器上还在跑的任务的窗一起关掉。
+     * 幂等:槽位不存在(还没建、已被回收、用户自己关了)直接返回。
+     */
+    async closeSlot(key: string): Promise<void> {
+        const slot = this.slots.get(key);
+        if (slot) {
+            await this.drop(slot);
+        }
+    }
+
     /** 收尾:关掉**我们自己开的**全部窗口。用户的窗口一扇都不碰 */
     async closeAll(): Promise<void> {
         this.closing = true;

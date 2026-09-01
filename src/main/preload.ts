@@ -6,6 +6,7 @@ import type { LogMessage } from '../core/logger';
 import type { GenerateInput, GenerateResult, ProfileSummary, FixSelectorInput, FixSelectorResult } from '../core/ai-extract';
 import type { BankIntegrateConfig } from '../core/post-processors/bank-integrate-config';
 import type { WatchOptions, WatchStatus } from '../core/passive-watcher';
+import type { WatchTaskConfig } from '../storage/watch-task-store';
 
 /** AI 配置档列表返回结构 */
 export interface AiProfilesInfo {
@@ -27,6 +28,8 @@ type AiGenerateResult = GenerateResult;
 /** 旁路监听的推送事件:每轮采集完/变化/出错都推一条,UI 据此显示「还活着」而不只是「变了才有反应」 */
 export interface WatchUpdateEvent {
     kind: 'tick' | 'change' | 'error' | 'download';
+    /** 这条事件属于哪个监听任务(多任务下 UI 靠它归位;老的单任务恒为 'default') */
+    taskId?: string;
     at: string;
     rows?: ExtractRow[];
     message?: string;
@@ -251,6 +254,35 @@ const api = {
 
     /** 用系统文件管理器打开监听记录目录 */
     openWatchDir: (): Promise<string> => ipcRenderer.invoke('open-watch-dir'),
+
+    /** 读任务表(含每个任务当前/最后一次的状态) */
+    listWatchTasks: (): Promise<{
+        tasks: WatchTaskConfig[];
+        statuses: Array<{ id: string; status: WatchStatus }>;
+    }> => ipcRenderer.invoke('watch-tasks-list'),
+
+    /** 新增或覆盖一条任务(按 id),返回写回后的整表 */
+    saveWatchTask: (task: WatchTaskConfig): Promise<{ tasks: WatchTaskConfig[] }> =>
+        ipcRenderer.invoke('watch-task-save', task),
+
+    /** 删一条任务(在跑的会先停掉) */
+    deleteWatchTask: (id: string): Promise<{ tasks: WatchTaskConfig[] }> =>
+        ipcRenderer.invoke('watch-task-delete', id),
+
+    /** 起任务表里的某条;失败返回中文原因 */
+    startWatchTask: (id: string): Promise<{ ok: boolean; error?: string }> =>
+        ipcRenderer.invoke('watch-task-start', id),
+
+    /** 停任务表里的某条。幂等 */
+    stopWatchTask: (id: string): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke('watch-task-stop', id),
+
+    /** 一键起所有勾了「随全部启动」的任务;逐条报结果,一条失败不影响其余 */
+    startAllWatchTasks: (): Promise<Array<{ id: string; ok: boolean; error?: string }>> =>
+        ipcRenderer.invoke('watch-tasks-start-all'),
+
+    /** 全停 */
+    stopAllWatch: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('watch-stop-all'),
 
     /** 订阅监听推送(每轮一条) */
     onWatchUpdate: (callback: (info: WatchUpdateEvent) => void): void => {

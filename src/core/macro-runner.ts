@@ -81,6 +81,7 @@ import {
     pickMaxInline,
     type JsHookProbePayload,
 } from './js-hook-script';
+import { isWatchTarget, watchTargetCount } from './watch-registry';
 import { logInfo, logError } from './logger';
 
 /** CDP Fetch.requestPaused 事件里的 request 结构(取用到的字段;Playwright CDPSession 事件为弱类型) */
@@ -167,6 +168,42 @@ function headerListValue(
 }
 
 /** 现状写死值构成的默认回放档:无 session.replayProfile(无头/单测)时兜底,保证行为与历史一致 */
+/**
+ * 从一组页面里挑出**旁路监听自己开的那几扇窗**,回放接管时必须避开它们。
+ *
+ * 为什么不按 URL 判:用户监听的页和回放要跑的页完全可能是同一个地址,按 URL 排除会把
+ * 用户自己的页也一起排掉。targetId 才是确定的 —— 监听窗口是我们亲手 createTarget 开的。
+ *
+ * 代价控制:没有监听在跑时(绝大多数情况)直接返回空集,一次 CDP 都不发;
+ * 反查失败的页按「不是我们的」处理 —— 宁可误挑一次,也不能因为一次 CDP 抖动就把用户的页排除光。
+ */
+async function collectWatchOwnedPages(
+    context: BrowserContext,
+    pages: readonly Page[]
+): Promise<Set<Page>> {
+    const mine = new Set<Page>();
+    if (watchTargetCount() === 0) {
+        return mine; // 没有监听在跑,零开销短路
+    }
+    for (const p of pages) {
+        try {
+            const s = await context.newCDPSession(p);
+            const info = (await s.send('Target.getTargetInfo')) as {
+                targetInfo?: { targetId?: string };
+            };
+            await s.detach().catch(() => undefined);
+            const id = info.targetInfo?.targetId;
+            if (id && isWatchTarget(id)) {
+                mine.add(p);
+            }
+        } catch {
+            // 反查不到就当它不是我们的:漏挑一扇监听窗口只是回退到改动前的行为,
+            // 而误判成「都是我们的」会让回放无页可用。
+        }
+    }
+    return mine;
+}
+
 function defaultReplayProfile(): ReplayProfile {
     return {
         globalTimeoutMs: 60000,
@@ -866,11 +903,20 @@ export class MacroRunner {
         // 取页:优先真正的网页(http/https),避开 chrome-extension:// 等指纹浏览器自带的扩展/后台页;
         // 没有网页则退而用第一个已有页(通常是 about:blank),仍没有才自己开一张。
         const pages = context.pages();
+        // 但要先把**旁路监听自己开的窗口**摘出去。监听和回放跑在同一个主进程里,可能同时
+        // 连着同一台浏览器;pages() 的顺序不稳定(实测两次分别挑中用户页与监听窗口),
+        // 一旦挑中监听窗口,回放就会在我们自己那扇窗里导航点击,两边同时错。详见 watch-registry.ts。
+        const mine = await collectWatchOwnedPages(context, pages);
+        const candidates = pages.filter((p) => !mine.has(p));
         const page =
-            pages.find((p) => /^https?:/i.test(p.url())) ?? pages[0] ?? (await context.newPage());
+            candidates.find((p) => /^https?:/i.test(p.url())) ??
+            candidates[0] ??
+            (await context.newPage());
         logInfo(
             `已接管外部浏览器(${ext.provider}):${launched.wsEndpoint};` +
-                `现有页面 ${pages.length} 个,取用 [${page.url() || 'about:blank'}]`
+                `现有页面 ${pages.length} 个` +
+                (mine.size > 0 ? `(其中 ${mine.size} 个是旁路监听自己的窗口,已避开)` : '') +
+                `,取用 [${page.url() || 'about:blank'}]`
         );
         return { browser, context, page };
     }

@@ -24,37 +24,24 @@
 // ③ 收尾只关**我们自己开的那个 target**,并且**永不调用 provider 的 stop()** ——
 //    浏览器是用户的,关掉它是越界。配套的 `adspower-attach` provider 的 stop() 本身也是空操作。
 //
-// ── 本文件的角色:门面 ────────────────────────────────────────────────
-// 实现拆成了四层,各自可单独替换与测试;本文件只做**装配与节奏**:
-//   · watch-host.ts     连接层 —— 一台浏览器一条连接(与任务无关)
-//   · watch-window.ts   窗口层 —— 我们自己那扇窗的开/最小化/顶回满速/关(与任务无关)
-//   · window-pool.ts    窗口池 —— 三态(活跃/空转/释放)、租约引用计数、Belady 置换
-//   · watch-download.ts 下载捕获 —— per-target Fetch,只圈自己的字节
-//   · watch-task.ts     任务层 —— 采什么、和上一轮比、变了怎么说、记到哪(与窗口无关)
-// 拆分的目的不是好看:窗口池要在**任务还活着时把窗口收走再重建**,
-// 第 5 步要**多个任务共用一条连接**;窗口和连接只要还是任务的私有字段,那两件事就无从谈起。
-// 类名与构造签名保持不变,现有 5 个 verify 脚本因此一字不改仍然适用。
+// ── 本文件的角色:单任务门面 ──────────────────────────────────────────
+// 实现拆成了六层,各自可单独替换与测试;本文件只是**「只盯一个页面」那种用法的便捷入口**:
+//   · watch-host.ts      连接层 —— 一台浏览器一条连接(与任务无关)
+//   · watch-window.ts    窗口层 —— 我们自己那扇窗的开/最小化/顶回满速/关(与任务无关)
+//   · window-pool.ts     窗口池 —— 三态(活跃/空转/释放)、租约引用计数、Belady 置换
+//   · watch-download.ts  下载捕获 —— per-target Fetch,只圈自己的字节
+//   · watch-task.ts      任务层 —— 采什么、和上一轮比、变了怎么说、记到哪(与窗口无关)
+//   · watch-scheduler.ts 调度层 —— 谁先到点谁先跑,限并发,自动续期
+//   · watch-manager.ts   多任务引擎 —— 连接共享 + 装配 + 一轮的完整流程
 //
-// ── 窗口不再「开着不动」,而是**按轮租用** ────────────────────────────
-// 门面每轮向池子借一扇窗,采完就还。间隔够长时,池子会在两轮之间把页面降成 about:blank
-// 甚至整个关掉,到点再重建 —— 对每轮本来就要重新导航的任务,这是零时间成本的内存回收。
-// 由此带来两处**有意的行为变化**:
-//   · 用户关掉一扇**正显示着目标页**的监听窗口 = 他不想再监听了,照旧收尾;
-//     关掉一扇**已被回收成空白页**的窗口,则只是随手收拾桌面,监听继续(下一轮重开一扇)。
-//   · 采不采集前先导航,不再只看 refresh —— 窗口刚从空转唤回时,refresh: none 也必须导航一次,
-//     否则就是对着空白页采集,得到 0 行,而 0 行与「数据真的空了」长得一模一样。
+// **一轮该怎么跑,只写在 watch-manager 里一处。** 本文件不再自己排 setTimeout、自己借还窗口 ——
+// 那会变成第二份同样的流程,两份迟早各自演化到不一致(而症状是「单任务和多任务表现不一样」,
+// 极难查)。所以这里是一个真正的薄壳:开一个只有一个任务的 manager,任务 id 固定为 `default`。
+// 类名与构造签名保持不变,现有那几个 verify 脚本因此一字不改仍然适用。
 import type { ExternalBrowserConfig } from './macro-types';
-import { WatchHost } from './watch-host';
-import type { WatchWindow } from './watch-window';
-import { WindowPool, type LeaseRequest } from './window-pool';
-import {
-    enableDownloadCapture,
-    type WatchDownloadCapture,
-    type WatchDownloadConfig,
-    type WatchDownloadInfo,
-} from './watch-download';
-import { WatchTask, type WatchStatus, type WatchTaskOptions } from './watch-task';
-import { logInfo, logError } from './logger';
+import type { WatchDownloadConfig, WatchDownloadInfo } from './watch-download';
+import type { WatchStatus, WatchTaskOptions } from './watch-task';
+import { WatchManager } from './watch-manager';
 
 export type { WatchRefreshMode, WatchStatus } from './watch-task';
 
@@ -74,166 +61,43 @@ export interface WatchOptions extends WatchTaskOptions {
     onDownload?: (info: WatchDownloadInfo) => void;
 }
 
-/** 轮询间隔下限:盯得比这还紧既无意义又像攻击 */
-const MIN_INTERVAL_MS = 1000;
-/** 没填间隔时的缺省 */
-const DEFAULT_INTERVAL_MS = 5000;
-/** 本门面只跑一个任务,故池子里固定用这一个键。第 5 步换成真正的任务 id */
-const TASK_KEY = 'default';
+/** 单任务门面固定用这个任务 id(也是窗口池的槽位键) */
+const TASK_ID = 'default';
 
+/** 只盯一个页面时的便捷入口。要同时盯多个,直接用 WatchManager */
 export class PassiveWatcher {
     private readonly opts: WatchOptions;
-    private readonly task: WatchTask;
-    private host: WatchHost | null = null;
-    private pool: WindowPool | null = null;
-    /** 下载捕获的把手。窗口一重建就得换成新的,还要用它判「现在不能回收」 */
-    private download: WatchDownloadCapture | null = null;
-    /** 下次到点的绝对时间。窗口池据此判断「这扇窗要闲多久,值不值得收走」 */
-    private nextDueAt = Date.now();
-    private timer: NodeJS.Timeout | null = null;
-    private stopped = false;
+    private readonly manager = new WatchManager();
 
     constructor(opts: WatchOptions) {
         this.opts = opts;
-        this.task = new WatchTask(opts);
     }
 
+    /** 当前状态。已停止(含被自己收尾)时返回最后一次快照,而不是凭空抹成空白 */
     getStatus(): WatchStatus {
-        return { ...this.task.status };
+        return (
+            this.manager.status(TASK_ID) ?? {
+                running: false,
+                rounds: 0,
+                changes: 0,
+                consecutiveErrors: 0,
+                lastError: null,
+                lastRowCount: 0,
+                consecutiveEmpty: 0,
+            }
+        );
     }
 
     /** 连接浏览器、开出自己的窗口并开始轮询。失败抛中文可读 Error */
     async start(): Promise<void> {
-        if (this.task.status.running) {
+        if (this.getStatus().running) {
             throw new Error('监听已经在运行中。');
         }
-        this.host = new WatchHost({
-            external: this.opts.external,
-            // 用户随时可能把整个浏览器/环境关掉。不收尾的话,之后每一轮都会抛同一个连接错误,
-            // 一路刷到他自己发现并点停止;这里一次性收尾并说明原因。
-            onDisconnected: () => {
-                this.opts.onError?.(
-                    '与浏览器的连接已断开(通常是你关掉了这个浏览器或 AdsPower 环境),监听已结束。'
-                );
-                void this.stop();
-            },
-        });
-        await this.host.connect();
-
-        this.pool = new WindowPool(this.host);
-        this.nextDueAt = Date.now();
-        // 先借一次再立刻还回去:窗口开不出来必须**在启动时就报出去**(面板要当场说清失败原因),
-        // 而不是变成第一轮里一条「采集失败」。借到的这扇窗随即被第一轮复用,不会多开。
-        (await this.pool.acquire(this.leaseRequest())).release();
-
-        this.task.status.running = true;
-        this.stopped = false;
-        logInfo(`旁路监听:已就绪,目标 ${this.opts.url},间隔 ${this.effectiveInterval()} 毫秒。`);
-
-        // 立刻跑一轮拿基线,而不是干等一个间隔
-        void this.tick();
+        await this.manager.start({ id: TASK_ID, ...this.opts });
     }
 
     /** 停止监听:只关我们自己开的窗口,用户的浏览器与页面原样保留 */
     async stop(): Promise<void> {
-        this.stopped = true;
-        this.task.status.running = false;
-        if (this.timer) {
-            clearTimeout(this.timer);
-            this.timer = null;
-        }
-        // 顺序:先关窗再断连 —— 关窗要经浏览器级 CDP 会话发命令,断连之后就发不出去了。
-        if (this.pool) {
-            await this.pool.closeAll();
-            this.pool = null;
-        }
-        this.download = null;
-        if (this.host) {
-            await this.host.close();
-            this.host = null;
-        }
-    }
-
-    private effectiveInterval(): number {
-        return Math.max(MIN_INTERVAL_MS, Math.floor(this.opts.intervalMs || 0) || DEFAULT_INTERVAL_MS);
-    }
-
-    /** 排下一轮。用 setTimeout 链而非 setInterval:避免上一轮没跑完就叠下一轮 */
-    private schedule(): void {
-        if (this.stopped) {
-            return;
-        }
-        this.timer = setTimeout(() => void this.tick(), this.effectiveInterval());
-    }
-
-    /** 每轮向池子借窗时要交代的事。策略字段每轮重算 —— 用户可能中途改了配置 */
-    private leaseRequest(): LeaseRequest {
-        return {
-            key: TASK_KEY,
-            url: this.opts.url,
-            allowRecycle: this.task.allowRecycle,
-            nextDueAt: () => this.nextDueAt,
-            // 下载还有字节没落完盘时不能收窗口,否则文件会残,而且残得不报错。
-            busy: () => this.download?.isBusy() ?? false,
-            onCreate: async (win: WatchWindow) => {
-                // 下载捕获挂在 per-target 的 CDP 会话上,窗口一重建就作废,必须重新挂 ——
-                // 漏了这一步的表现是「回收之后下载再也抓不到」,而且不报错。
-                // 没配 download 时连 Fetch 域都不开。
-                if (this.opts.download) {
-                    this.download = await enableDownloadCapture(
-                        win.session,
-                        this.opts.download,
-                        this.opts.onDownload
-                    );
-                }
-            },
-        };
-    }
-
-    /** 一轮:看窗口死活 → 借窗 → 交给任务去采 → 还窗 → 排下一轮 → 回收闲置窗口 */
-    private async tick(): Promise<void> {
-        if (this.stopped || !this.pool) {
-            return;
-        }
-        const health = this.pool.inspect(TASK_KEY);
-        if (health === 'closed-active') {
-            // 用户关掉的是一扇**正显示着目标页**的窗口 —— 那是「我不想再监听了」的表达,
-            // 安静收尾,不自作主张重开。
-            logInfo('旁路监听:监听窗口已被关闭,停止监听。');
-            await this.stop();
-            return;
-        }
-        if (health === 'closed-idle') {
-            // 关掉的是一张被我们回收成空白页的窗 —— 那只是随手收拾桌面,与监听意图无关。
-            // 因此只让槽位作废,任务照跑。
-            logInfo('旁路监听:空转中的监听窗口被关掉了,本轮重开一扇继续监听。');
-        }
-
-        let lease;
-        try {
-            lease = await this.pool.acquire(this.leaseRequest());
-        } catch (err) {
-            // 开窗失败(浏览器正在关、CDP 一时不通)与单轮采集失败同性质:报告并继续下一轮。
-            // 真断连了自有 host 的 disconnected 负责收尾。
-            const msg = err instanceof Error ? err.message : String(err);
-            logError(`旁路监听:这一轮没能取得监听窗口(将继续下一轮):${msg}`);
-            this.opts.onError?.(msg);
-            this.scheduleNext();
-            return;
-        }
-        try {
-            await this.task.runOnce(lease.window.page, { mustNavigate: lease.mustNavigate });
-        } finally {
-            lease.release();
-        }
-        this.scheduleNext();
-        // 排完下一轮再回收:此时 nextDueAt 已是新值,池子才算得准「这扇窗要闲多久」。
-        await this.pool.reclaim().catch(() => undefined);
-    }
-
-    /** 记下下次到点时间(窗口池的回收判据全靠它)并排队 */
-    private scheduleNext(): void {
-        this.nextDueAt = Date.now() + this.effectiveInterval();
-        this.schedule();
+        await this.manager.stopAll();
     }
 }

@@ -775,10 +775,13 @@ node scripts/verify-adspower-attach.mjs</code></pre>
 
 <h3>7.4 仍然没做的</h3>
 <ul>
-<li><strong>监听与 external 回放同时连同一个浏览器</strong>未验证（<code>noDefaults</code> 的互相污染）。
-    在验证之前，界面上不要同时开这两条路。</li>
-<li>多环境并行监听未做：同一时刻只允许一个监听任务 —— 多开会往用户浏览器里塞多个窗口，
-    而这个功能的全部价值就在于不打扰。</li>
+<li><s><strong>监听与 external 回放同时连同一个浏览器</strong>未验证（<code>noDefaults</code> 的互相污染）。</s>
+    <strong>已了结</strong>（2026-09-01，<code>verify-watch-multi.mjs</code> 15/0）：两条连接互不污染，可以同时开。
+    但由此查出的真风险 —— 回放挑目标页时可能挑中监听窗口 —— 已用进程级 targetId 登记表（<code>watch-registry.ts</code>）堵上。</li>
+<li><s>多环境并行监听未做：同一时刻只允许一个监听任务。</s>
+    <strong>已落地</strong>（2026-09-01，扩展第 5 步）：任务表 <code>config/watch-tasks.json</code> + 调度层（限并发、绝不叠轮）
+    + 每任务一间输出目录 <code>watch/&lt;任务&gt;/</code>；同一台浏览器只连一次、多任务共享。
+    「多开会往用户浏览器里塞多个窗口」这条顾虑由三态窗口池化解 —— 闲着的窗会降空转、再闲就整扇关掉。</li>
 <li><code>Network.enable</code> 长期挂载的内存增长、真实业务站点上的长跑表现，均未测。</li>
 <li>风控溅射（监听请求与用户共用同一账号）只能靠调大间隔缓解，没有别的办法。</li>
 </ul>

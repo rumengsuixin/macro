@@ -11,6 +11,7 @@
 //   · 最小化后必须给自己开 target 级焦点模拟,否则被降频的换成我们自己(实测 5/50、rAF 0)
 import type { Page, CDPSession } from 'playwright';
 import type { WatchHost } from './watch-host';
+import { registerWatchTarget, unregisterWatchTarget } from './watch-registry';
 import { logInfo, logError } from './logger';
 
 /** 取页面句柄的等待上限:开窗是本地操作,超过这个时间基本就是出别的问题了 */
@@ -74,6 +75,12 @@ export class WatchWindow {
                     };
                     if (info.targetInfo?.targetId === targetId) {
                         logInfo('旁路监听:已开出独立监听窗口(后台打开,不抢用户前台)。');
+                        // 登记进「自家窗口登记处」:同一个主进程里的回放要靠它避开这扇窗,
+                        // 否则回放挑目标页时可能挑中它,在我们的窗口里导航点击(见 watch-registry.ts)。
+                        registerWatchTarget(targetId);
+                        // 用户随手关掉这扇窗时也要注销 —— 否则登记表里留着一个已经不存在的 id,
+                        // 回放会永远避让一扇根本不在的窗。
+                        p.once('close', () => unregisterWatchTarget(targetId));
                         return new WatchWindow(host, p, s, targetId);
                     }
                     await s.detach().catch(() => undefined);
@@ -147,6 +154,8 @@ export class WatchWindow {
      * 「关闭失败,请手动关闭」的误导日志 —— 那个窗口根本不存在了。
      */
     async close(): Promise<void> {
+        // 无论下面走哪条分支,这扇窗都不再属于我们,登记先注销(幂等)
+        unregisterWatchTarget(this.targetId);
         if (!this.host.isAlive()) {
             return;
         }

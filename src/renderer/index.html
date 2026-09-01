@@ -1067,6 +1067,89 @@
             50% { opacity: 0.25; }
         }
 
+        /* 任务列表:一行一个已保存任务,右侧是它自己的起停 */
+        .watch-tasks-bar {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+
+        .watch-tasks-bar input[type='text'] {
+            flex: 1;
+            min-width: 140px;
+            padding: 5px 8px;
+            font-size: 12px;
+            border: 1px solid var(--border);
+            border-radius: var(--r-sm);
+            background: var(--surface);
+        }
+
+        .watch-tasks-bar button {
+            padding: 5px 12px;
+            font-size: 12px;
+            white-space: nowrap;
+            background: #7c5cd6;
+        }
+
+        .watch-tasks-bar button:hover:not(:disabled) {
+            background: #6a49c4;
+        }
+
+        .watch-tasks {
+            max-height: 160px;
+            overflow: auto;
+            border: 1px solid var(--border);
+            border-radius: var(--r-sm);
+            background: var(--surface);
+            padding: 4px 6px;
+            font-size: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+
+        .watch-tasks .wt-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 2px;
+            border-bottom: 1px dashed var(--border);
+        }
+
+        .watch-tasks .wt-row:last-child {
+            border-bottom: none;
+        }
+
+        .watch-tasks .wt-name {
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .watch-tasks .wt-state {
+            flex: 1;
+            color: var(--muted);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .watch-tasks .wt-row.running .wt-state {
+            color: #1f7a45;
+        }
+
+        .watch-tasks .wt-row button {
+            padding: 2px 8px;
+            font-size: 11px;
+            background: var(--surface-2, #eee);
+            color: var(--text, #333);
+            border: 1px solid var(--border);
+        }
+
+        .watch-tasks .wt-row button:hover:not(:disabled) {
+            background: var(--border);
+        }
+
         /* 最近事件:只留最近若干条,长跑任务不该把内存喂给日志 */
         .watch-events {
             max-height: 150px;
@@ -2908,6 +2991,13 @@
                             连接到你<strong>已经打开</strong>的浏览器(不会替你启动),另开一个<strong>最小化的独立窗口</strong>定时采集目标页,
                             数据一变就记一笔。你原来的标签页不会被导航、不会被抢焦点。停止时只关掉这个监听窗口。
                         </div>
+                        <div class="watch-tasks-bar">
+                            <input type="text" id="watch-task-name" placeholder="任务名(例:1epin 订单)" title="任务名同时用作记录目录名与任务标识:同名 = 覆盖同一条任务。留空则只能用下方「开始监听」临时跑一次,不会存下来" />
+                            <button id="watch-task-save" title="把下面这张表单存成一条任务(同名覆盖)。存下来的任务重启程序还在,还能一键全部启动">💾 存为任务</button>
+                            <button id="watch-start-all" title="启动所有勾了「随全部启动」的任务(逐条起,一条失败不影响其余)">▶▶ 全部启动</button>
+                            <button id="watch-stop-all" title="停掉所有正在跑的监听(只关我们自己开的窗)">⏹ 全部停止</button>
+                        </div>
+                        <div class="watch-tasks" id="watch-tasks"><span class="hint">还没有保存的任务。下面填好之后点「存为任务」。</span></div>
                         <div class="watch-field">
                             <label for="watch-provider">接入方式</label>
                             <select id="watch-provider">

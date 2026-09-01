@@ -261,6 +261,34 @@ interface ElectronAPI {
     watchStatus(): Promise<WatchStatusView | null>;
     openWatchDir(): Promise<string>;
     onWatchUpdate(callback: (info: WatchUpdateView) => void): void;
+    listWatchTasks(): Promise<{
+        tasks: WatchTaskView[];
+        statuses: Array<{ id: string; status: WatchStatusView }>;
+    }>;
+    saveWatchTask(task: WatchTaskView): Promise<{ tasks: WatchTaskView[] }>;
+    deleteWatchTask(id: string): Promise<{ tasks: WatchTaskView[] }>;
+    startWatchTask(id: string): Promise<{ ok: boolean; error?: string }>;
+    stopWatchTask(id: string): Promise<{ ok: boolean }>;
+    startAllWatchTasks(): Promise<Array<{ id: string; ok: boolean; error?: string }>>;
+    stopAllWatch(): Promise<{ ok: boolean }>;
+}
+
+/** 已保存的监听任务(与 storage/watch-task-store 的 WatchTaskConfig 同形) */
+interface WatchTaskView {
+    id: string;
+    name: string;
+    url: string;
+    intervalSec: number;
+    refresh: 'reload' | 'none';
+    allowRecycle: boolean;
+    rowKey: string;
+    downloadPattern: string;
+    extract: unknown;
+    provider: string;
+    profileId: string;
+    endpoint: string;
+    /** 「全部启动」时带不带它。单独点这条的启动不看这一项 */
+    enabled: boolean;
 }
 
 /** 主进程推送的监听状态(与 preload 的 WatchStatus 同形;渲染层不引主进程类型) */
@@ -278,6 +306,8 @@ interface WatchStatusView {
 /** 监听推送事件:每轮一条,UI 据此显示「还活着」而不只是「变了才有反应」 */
 interface WatchUpdateView {
     kind: 'tick' | 'change' | 'error' | 'download';
+    /** 这条事件属于哪个任务(多任务下要在事件行里标出来,否则几路混在一起看不出谁是谁) */
+    taskId?: string;
     at: string;
     rows?: unknown[];
     /** 这一轮什么也没采到(0 行,或采到行但字段全空) */
@@ -3247,6 +3277,11 @@ const watchOpenDirBtn = byId<HTMLButtonElement>('watch-open-dir');
 const watchStatusBox = byId<HTMLDivElement>('watch-status');
 const watchStatusText = byId<HTMLElement>('watch-status-text');
 const watchEvents = byId<HTMLDivElement>('watch-events');
+const watchTaskName = byId<HTMLInputElement>('watch-task-name');
+const watchTaskSaveBtn = byId<HTMLButtonElement>('watch-task-save');
+const watchTaskList = byId<HTMLDivElement>('watch-tasks');
+const watchStartAllBtn = byId<HTMLButtonElement>('watch-start-all');
+const watchStopAllBtn = byId<HTMLButtonElement>('watch-stop-all');
 
 watchTitle.addEventListener('click', () => {
     watchPanel.classList.toggle('collapsed');
@@ -3436,11 +3471,255 @@ watchOpenDirBtn.addEventListener('click', () => {
     logLocal('已打开监听记录目录(watch/)。');
 });
 
+// ── 任务表:把「填一次跑一次」变成「存下来的一组任务」───────────────────
+// 下面那张表单同时就是任务编辑器:填好点「存为任务」即入表,点某条的「编辑」即回填。
+// 状态的单一来源是这张 map —— 列表首次拉取时用主进程给的填,之后每轮推送就地更新,
+// 不为了刷个行数再去 IPC 问一遍(长跑任务 × 多条,那是每秒好几次的白费往返)。
+let watchTasksCache: WatchTaskView[] = [];
+const watchLiveStatus = new Map<string, WatchStatusView>();
+
+/** 表单当前内容 → 一条任务。id 取任务名:同名 = 覆盖同一条,记录目录也一眼认得出是谁的 */
+function formToTask(): WatchTaskView | null {
+    const name = watchTaskName.value.trim();
+    if (!name) {
+        logLocal('先在上方「任务名」里给这条任务起个名字,再点「存为任务」。');
+        return null;
+    }
+    let extract: unknown = null;
+    const raw = watchExtract.value.trim();
+    if (raw) {
+        try {
+            extract = JSON.parse(raw);
+        } catch (err) {
+            logLocal('采集规则不是合法 JSON,没能保存:' + (err as Error).message);
+            return null;
+        }
+    }
+    return {
+        id: name,
+        name,
+        url: watchUrlInput.value.trim(),
+        intervalSec: Math.max(1, Number(watchInterval.value) || 60),
+        refresh: watchReload.checked ? 'reload' : 'none',
+        allowRecycle: watchReload.checked || watchRecycle.checked,
+        rowKey: watchRowKey.value.trim(),
+        downloadPattern: watchDownload.value.trim(),
+        extract,
+        provider: watchProvider.value,
+        profileId: watchProfileId.value.trim(),
+        endpoint: watchEndpoint.value.trim(),
+        // 改一条已存在的任务时不动它的「随全部启动」——那是列表上单独勾的,不该被一次编辑顺手改掉
+        enabled: watchTasksCache.find((t) => t.id === name)?.enabled ?? true,
+    };
+}
+
+/** 一条任务 → 回填表单(点「编辑」) */
+function taskToForm(t: WatchTaskView): void {
+    watchTaskName.value = t.name || t.id;
+    watchProvider.value = t.provider;
+    watchProfileId.value = t.profileId;
+    watchEndpoint.value = t.endpoint;
+    watchUrlInput.value = t.url;
+    watchInterval.value = String(t.intervalSec);
+    watchReload.checked = t.refresh === 'reload';
+    watchRecycle.checked = t.allowRecycle;
+    watchRowKey.value = t.rowKey;
+    watchDownload.value = t.downloadPattern;
+    watchExtract.value = t.extract ? JSON.stringify(t.extract, null, 2) : '';
+    syncWatchProviderRows();
+    syncWatchRecycleRow();
+    saveWatchForm();
+}
+
+function watchRowButton(
+    text: string,
+    title: string,
+    onClick: () => void,
+    disabled = false
+): HTMLButtonElement {
+    const b = document.createElement('button');
+    b.textContent = text;
+    b.title = title;
+    b.disabled = disabled;
+    b.addEventListener('click', onClick);
+    return b;
+}
+
+/** 画任务列表。每行自带起停 —— 多任务下「哪个在跑、跑到第几轮」必须一眼看得见 */
+function renderWatchTasks(): void {
+    watchTaskList.textContent = '';
+    if (watchTasksCache.length === 0) {
+        const hint = document.createElement('span');
+        hint.className = 'hint';
+        hint.textContent = '还没有保存的任务。下面填好之后点「存为任务」。';
+        watchTaskList.appendChild(hint);
+        return;
+    }
+    for (const t of watchTasksCache) {
+        const st = watchLiveStatus.get(t.id) ?? null;
+        const running = !!st?.running;
+        const row = document.createElement('div');
+        row.className = 'wt-row' + (running ? ' running' : '');
+
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = t.enabled;
+        chk.title = '勾上后「全部启动」会带上这条';
+        chk.addEventListener('change', () => {
+            void saveWatchTaskAndRefresh({ ...t, enabled: chk.checked });
+        });
+        row.appendChild(chk);
+
+        const name = document.createElement('span');
+        name.className = 'wt-name';
+        name.textContent = t.name || t.id;
+        row.appendChild(name);
+
+        const state = document.createElement('span');
+        state.className = 'wt-state';
+        state.title = t.url || '(没填网址)';
+        if (st) {
+            const parts = [
+                running ? '运行中' : '已停止',
+                st.rounds + ' 轮',
+                st.changes + ' 次变化',
+                '最近 ' + st.lastRowCount + ' 行',
+            ];
+            if (st.consecutiveErrors > 0) parts.push('连续出错 ' + st.consecutiveErrors + ' 次');
+            if (st.consecutiveEmpty > 0) parts.push('连续 ' + st.consecutiveEmpty + ' 轮没采到');
+            state.textContent = parts.join(' · ');
+        } else {
+            state.textContent = t.url || '(没填网址)';
+        }
+        row.appendChild(state);
+
+        row.appendChild(
+            watchRowButton('✎', '把这条读回下面的表单里改', () => {
+                taskToForm(t);
+                logLocal('已把任务「' + (t.name || t.id) + '」读进下方表单,改完再点「存为任务」。');
+            })
+        );
+        row.appendChild(
+            watchRowButton(
+                '▶',
+                '只启动这一条',
+                () => {
+                    void (async () => {
+                        const res = await window.electronAPI.startWatchTask(t.id);
+                        if (!res.ok) {
+                            logLocal('任务「' + t.id + '」启动失败:' + (res.error || '未知原因'));
+                            appendWatchEvent(
+                                '[' + t.id + '] 启动失败:' + (res.error || '').split('\n')[0],
+                                'we-error'
+                            );
+                        } else {
+                            appendWatchEvent(
+                                watchTime(new Date().toISOString()) + ' [' + t.id + '] 已启动',
+                                'we-change'
+                            );
+                        }
+                        await refreshWatchTasks();
+                    })();
+                },
+                running
+            )
+        );
+        row.appendChild(
+            watchRowButton(
+                '⏹',
+                '停这一条(只关它那扇窗,同一浏览器上别的任务不受影响)',
+                () => {
+                    void (async () => {
+                        await window.electronAPI.stopWatchTask(t.id);
+                        appendWatchEvent(
+                            watchTime(new Date().toISOString()) + ' [' + t.id + '] 已停止',
+                            'we-tick'
+                        );
+                        await refreshWatchTasks();
+                    })();
+                },
+                !running
+            )
+        );
+        row.appendChild(
+            watchRowButton('🗑', '删掉这条任务(在跑的会先停掉)', () => {
+                if (!confirm('确定删掉监听任务「' + (t.name || t.id) + '」吗?')) {
+                    return;
+                }
+                void (async () => {
+                    await window.electronAPI.deleteWatchTask(t.id);
+                    watchLiveStatus.delete(t.id);
+                    await refreshWatchTasks();
+                    logLocal('已删除监听任务:' + (t.name || t.id));
+                })();
+            })
+        );
+        watchTaskList.appendChild(row);
+    }
+}
+
+/** 从主进程重新拉一遍任务表与状态并重画 */
+async function refreshWatchTasks(): Promise<void> {
+    try {
+        const info = await window.electronAPI.listWatchTasks();
+        watchTasksCache = info.tasks;
+        for (const s of info.statuses) {
+            watchLiveStatus.set(s.id, s.status); // 主进程给的是权威值,覆盖本地缓存
+        }
+        renderWatchTasks();
+    } catch (err) {
+        logLocal('读取监听任务表失败:' + (err as Error).message);
+    }
+}
+
+async function saveWatchTaskAndRefresh(t: WatchTaskView): Promise<void> {
+    await window.electronAPI.saveWatchTask(t);
+    await refreshWatchTasks();
+}
+
 function setupWatchPanel(): void {
     loadWatchForm();
     syncWatchProviderRows();
     syncWatchRecycleRow();
     renderWatchStatus(null);
+    void refreshWatchTasks();
+    watchTaskSaveBtn.addEventListener('click', () => {
+        const t = formToTask();
+        if (!t) {
+            return;
+        }
+        void saveWatchTaskAndRefresh(t).then(() => logLocal('监听任务已保存:' + t.name));
+    });
+    watchStartAllBtn.addEventListener('click', () => {
+        void (async () => {
+            watchStartAllBtn.disabled = true;
+            try {
+                const results = await window.electronAPI.startAllWatchTasks();
+                if (results.length === 0) {
+                    logLocal('没有可启动的任务(要么没勾「随全部启动」,要么已经在跑了)。');
+                }
+                for (const r of results) {
+                    appendWatchEvent(
+                        watchTime(new Date().toISOString()) +
+                            ' [' + r.id + '] ' +
+                            (r.ok ? '已启动' : '启动失败:' + (r.error || '').split('\n')[0]),
+                        r.ok ? 'we-change' : 'we-error'
+                    );
+                }
+                await refreshWatchTasks();
+            } finally {
+                watchStartAllBtn.disabled = false;
+            }
+        })();
+    });
+    watchStopAllBtn.addEventListener('click', () => {
+        void (async () => {
+            await window.electronAPI.stopAllWatch();
+            logLocal('已停止全部监听(只关掉了我们自己开的窗口,你原来的页面不受影响)。');
+            renderWatchStatus(null);
+            await refreshWatchTasks();
+        })();
+    });
     watchProvider.addEventListener('change', syncWatchProviderRows);
     watchReload.addEventListener('change', syncWatchRecycleRow);
     [
@@ -3458,22 +3737,34 @@ function setupWatchPanel(): void {
     );
     window.electronAPI.onWatchUpdate((info) => {
         const t = watchTime(info.at);
+        // 多任务下几路事件混在同一个列表里,不标出是谁就看不出所以然;
+        // 老的单任务恒为 default,不加前缀免得平白多一截噪音。
+        const id = info.taskId || 'default';
+        const tag = id === 'default' ? '' : '[' + id + '] ';
+        if (info.status) {
+            watchLiveStatus.set(id, info.status);
+            renderWatchTasks(); // 就地重画,不再为刷个行数往主进程跑一趟
+        }
         const n = (info.rows || []).length;
         if (info.kind === 'error') {
-            appendWatchEvent(t + ' 出错:' + (info.message || ''), 'we-error');
+            appendWatchEvent(t + ' ' + tag + '出错:' + (info.message || ''), 'we-error');
         } else if (info.kind === 'download') {
-            appendWatchEvent(t + ' ⬇ ' + (info.message || '捕获到下载'), 'we-download');
+            appendWatchEvent(t + ' ' + tag + '⬇ ' + (info.message || '捕获到下载'), 'we-download');
         } else if (info.kind === 'change') {
-            appendWatchEvent(t + ' ⚡ 数据变化(' + n + ' 行)', 'we-change');
+            appendWatchEvent(t + ' ' + tag + '⚡ 数据变化(' + n + ' 行)', 'we-change');
         } else if (info.empty) {
             // 静默失败就发生在这一行:采不到东西时若仍说「采集完成,无变化」,
             // 与一切正常的轮次一字不差,用户会对着失效的规则跑一整夜。
             const why = n === 0 ? '0 行' : n + ' 行,但字段全是空的';
-            appendWatchEvent(t + ' ⚠ 什么也没采到(' + why + ')—— 若目标页确有数据,多半是采集规则没命中', 'we-error');
+            appendWatchEvent(t + ' ' + tag + '⚠ 什么也没采到(' + why + ')—— 若目标页确有数据,多半是采集规则没命中', 'we-error');
         } else {
-            appendWatchEvent(t + ' 采集完成(' + n + ' 行,无变化)', 'we-tick');
+            appendWatchEvent(t + ' ' + tag + '采集完成(' + n + ' 行,无变化)', 'we-tick');
         }
-        renderWatchStatus(info.status);
+        // 上面那个状态行说的是「▶ 开始监听」临时跑的那一条(default);
+        // 任务表里的任务各有各的状态行,不该互相顶掉。
+        if (id === 'default') {
+            renderWatchStatus(info.status);
+        }
     });
 }
 

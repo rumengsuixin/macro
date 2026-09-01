@@ -27,7 +27,16 @@ import type { HooksConfig } from '../core/macro-types';
 import { generateExtract, fixSelector, listProfiles, loadAiConfig, getConfigPath, importAiConfig, type GenerateInput, type FixSelectorInput } from '../core/ai-extract';
 import { runPostProcessors, listPostProcessors } from '../core/post-processors';
 import { applyBankConfigToManifests } from '../core/post-processors/bank-integrate';
-import { PassiveWatcher, type WatchOptions, type WatchStatus } from '../core/passive-watcher';
+import type { WatchOptions, WatchStatus } from '../core/passive-watcher';
+import { WatchManager, type WatchTaskSpec } from '../core/watch-manager';
+import {
+    loadWatchTasks,
+    saveWatchTasks,
+    upsertWatchTask,
+    removeWatchTask,
+    taskOutDir,
+    type WatchTaskConfig,
+} from '../storage/watch-task-store';
 import { saveJsonConfig } from '../core/json-config';
 import { loadBankIntegrateConfig, type BankIntegrateConfig } from '../core/post-processors/bank-integrate-config';
 import type {
@@ -679,113 +688,153 @@ function registerIpc(): void {
         }
     );
 
-    // 列出可用后处理器插件(驱动渲染进程的可选插件列表)。
-    // 银行整合工具的 description/examples 支持经 bank-integrate.json 各 mode 可选覆盖(缺省用内置文案)。
-    // ── 旁路监听 ────────────────────────────────────────────────────────
-    // 同一时刻只允许一个监听任务:多开会同时往用户的浏览器里塞多个窗口,
-    // 而这个功能的全部价值就在于「不打扰」。要监听多个页面,先停当前这个。
-    let activeWatcher: PassiveWatcher | null = null;
+    // ── 旁路监听(多任务) ──────────────────────────────────────────────
+    // 由 WatchManager 统一承载:同一台浏览器只连一条连接、窗口按轮租用、并发有上限 ——
+    // 盯五个页面不等于在用户的浏览器里常驻五扇窗(这个功能的全部价值就在于不打扰)。
+    // 老的三个频道(watch-start / watch-stop / watch-status)语义一字未改,
+    // 固定映射到任务 id `default`,「只盯一个页面」的老用法照旧成立。
+    const watchManager = new WatchManager();
+    /** 单任务老频道占用的任务 id */
+    const DEFAULT_WATCH_TASK = 'default';
+    /** 任务表(dataRoot/config/watch-tasks.json) */
+    const watchTasksPath = path.join(configDir, 'watch-tasks.json');
+
+    /** 从没跑过的任务给 UI 一个同形空状态,免得渲染层到处判 null */
+    const blankWatchStatus = (): WatchStatus => ({
+        running: false,
+        rounds: 0,
+        changes: 0,
+        consecutiveErrors: 0,
+        lastError: null,
+        lastRowCount: 0,
+        consecutiveEmpty: 0,
+    });
+
+    const watchStatusOf = (id: string): WatchStatus => watchManager.status(id) ?? blankWatchStatus();
+
+    /** 启动监听的入参(与 preload 的 WatchStartInput 同形) */
+    interface WatchStartOptions {
+        url: string;
+        extract: WatchOptions['extract'];
+        intervalMs: number;
+        refresh?: WatchOptions['refresh'];
+        /** 两轮之间允不允许把监听窗口收走(不填时按 refresh 推) */
+        allowRecycle?: boolean;
+        external: WatchOptions['external'];
+        /** 下载捕获的地址通配;留空 = 不碰下载 */
+        downloadPattern?: string;
+        /** 行键字段名;留空 = 退化成整行内容哈希,只认得出增删 */
+        rowKey?: string;
+    }
+
+    /**
+     * 组装一个监听任务。
+     *
+     * **每个任务一间自己的输出目录**(`watch/<任务id>/`):记录混在一起分不清是谁采的,
+     * 下载更会因为跨任务重名去重而互相顶掉。下载目录同样钉死在任务目录内、不让用户填 ——
+     * 填错路径是穿越与误写的第一来源,而面板上本来就有「打开目录」。
+     */
+    const buildWatchSpec = (
+        id: string,
+        opts: WatchStartOptions,
+        sender: WebContents
+    ): WatchTaskSpec => {
+        const base = taskOutDir(watchDir, id);
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        // 推送统一走这里:每条都带 taskId(多任务下 UI 得知道这行事件是谁的)与当前状态
+        const push = (payload: Record<string, unknown>): void => {
+            if (!sender.isDestroyed()) {
+                sender.send('watch-update', { taskId: id, status: watchStatusOf(id), ...payload });
+            }
+        };
+        return {
+            id,
+            external: opts.external,
+            url: opts.url,
+            extract: opts.extract,
+            intervalMs: opts.intervalMs,
+            refresh: opts.refresh,
+            allowRecycle: opts.allowRecycle,
+            rowKey: opts.rowKey,
+            outFile: path.join(base, `watch-${stamp}.jsonl`),
+            download: opts.downloadPattern?.trim()
+                ? { urlPattern: opts.downloadPattern.trim(), dir: path.join(base, 'downloads') }
+                : undefined,
+            // 每轮都推:UI 要能看出「还活着」,而不只是「变了才有反应」
+            onSnapshot: (info) =>
+                push({
+                    kind: info.changed ? 'change' : 'tick',
+                    at: info.at,
+                    rows: info.rows,
+                    // 「什么也没采到」必须让 UI 说得和正常轮次不一样,否则静默失败看起来一切安好
+                    empty: info.empty,
+                }),
+            onDownload: (info) =>
+                push({
+                    kind: 'download',
+                    at: info.at,
+                    message: `已捕获下载 ${path.basename(info.file)}(${info.bytes} 字节)`,
+                }),
+            onError: (message) => push({ kind: 'error', at: new Date().toISOString(), message }),
+        };
+    };
+
+    /** 起一个任务。失败返回中文原因而不抛 —— 面板要当场把「下一步怎么做」说清楚 */
+    const startWatchTask = async (
+        id: string,
+        opts: WatchStartOptions,
+        sender: WebContents
+    ): Promise<{ ok: boolean; error?: string }> => {
+        try {
+            await watchManager.start(buildWatchSpec(id, opts, sender));
+            return { ok: true };
+        } catch (err) {
+            // manager.start 内部已回滚,这里再补一次停(幂等):
+            // 绝不能在用户的浏览器里留下半开的监听窗口。
+            await watchManager.stop(id).catch(() => undefined);
+            const message = err instanceof Error ? err.message : String(err);
+            logError(`旁路监听:任务「${id}」启动失败:${message}`);
+            return { ok: false, error: message };
+        }
+    };
+
+    /** 任务表里的一条 → 启动入参 */
+    const optionsOfTask = (t: WatchTaskConfig): WatchStartOptions => ({
+        url: t.url,
+        extract: t.extract as WatchOptions['extract'],
+        intervalMs: Math.max(1, t.intervalSec) * 1000,
+        refresh: t.refresh,
+        allowRecycle: t.allowRecycle,
+        rowKey: t.rowKey,
+        downloadPattern: t.downloadPattern,
+        external: {
+            provider: t.provider,
+            apiBase: '', // 留空 = 自动探测 AdsPower 真实端口
+            profileId: t.profileId,
+            apiKey: '',
+            endpoint: t.endpoint,
+            closeOnFinish: false, // 接管型 provider 恒不关闭;写死 false 只为语义清楚
+        } as WatchOptions['external'],
+    });
 
     ipcMain.handle(
         'watch-start',
-        async (
-            e,
-            opts: {
-                url: string;
-                extract: WatchOptions['extract'];
-                intervalMs: number;
-                refresh?: WatchOptions['refresh'];
-                /** 两轮之间允不允许把监听窗口收走(不填时按 refresh 推) */
-                allowRecycle?: boolean;
-                external: WatchOptions['external'];
-                /** 下载捕获的地址通配;留空 = 不碰下载 */
-                downloadPattern?: string;
-                /** 行键字段名;留空 = 退化成整行内容哈希,只认得出增删 */
-                rowKey?: string;
-            }
-        ): Promise<{ ok: boolean; error?: string }> => {
-            if (activeWatcher) {
+        async (e, opts: WatchStartOptions): Promise<{ ok: boolean; error?: string }> => {
+            if (watchManager.isRunning(DEFAULT_WATCH_TASK)) {
                 return { ok: false, error: '已有一个监听任务在运行,请先停止它。' };
             }
-            const sender = e.sender;
-            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-            const watcher = new PassiveWatcher({
-                external: opts.external,
-                url: opts.url,
-                extract: opts.extract,
-                intervalMs: opts.intervalMs,
-                refresh: opts.refresh,
-                allowRecycle: opts.allowRecycle,
-                rowKey: opts.rowKey,
-                outFile: path.join(watchDir, `watch-${stamp}.jsonl`),
-                // 目录固定在 watch/downloads 下,不让用户填路径:填错路径是穿越与误写的第一来源,
-                // 而这里没有任何需要用户自定目录的理由(面板上有「打开目录」)。
-                download: opts.downloadPattern?.trim()
-                    ? { urlPattern: opts.downloadPattern.trim(), dir: path.join(watchDir, 'downloads') }
-                    : undefined,
-                onSnapshot: (info) => {
-                    // 每轮都推:UI 要能看出「还活着」,而不只是「变了才有反应」
-                    if (!sender.isDestroyed()) {
-                        sender.send('watch-update', {
-                            kind: info.changed ? 'change' : 'tick',
-                            at: info.at,
-                            rows: info.rows,
-                            // 「什么也没采到」必须让 UI 说得和正常轮次不一样,否则静默失败看起来一切安好
-                            empty: info.empty,
-                            status: watcher.getStatus(),
-                        });
-                    }
-                },
-                onDownload: (info) => {
-                    if (!sender.isDestroyed()) {
-                        sender.send('watch-update', {
-                            kind: 'download',
-                            at: info.at,
-                            message: `已捕获下载 ${path.basename(info.file)}(${info.bytes} 字节)`,
-                            status: watcher.getStatus(),
-                        });
-                    }
-                },
-                onError: (message) => {
-                    if (!sender.isDestroyed()) {
-                        sender.send('watch-update', {
-                            kind: 'error',
-                            at: new Date().toISOString(),
-                            message,
-                            status: watcher.getStatus(),
-                        });
-                    }
-                },
-            });
-            try {
-                await watcher.start();
-                activeWatcher = watcher;
-                return { ok: true };
-            } catch (err) {
-                // 启动失败要把已经建立的连接收干净,否则会在用户的浏览器里留下半开的监听窗口
-                await watcher.stop().catch(() => undefined);
-                const message = err instanceof Error ? err.message : String(err);
-                logError(`旁路监听:启动失败:${message}`);
-                return { ok: false, error: message };
-            }
+            return startWatchTask(DEFAULT_WATCH_TASK, opts, e.sender);
         }
     );
 
     ipcMain.handle('watch-stop', async (): Promise<{ ok: boolean }> => {
-        if (!activeWatcher) {
-            return { ok: true }; // 幂等:没在跑也算停住了
-        }
-        await activeWatcher.stop().catch(() => undefined);
-        activeWatcher = null;
-        return { ok: true };
+        await watchManager.stop(DEFAULT_WATCH_TASK).catch(() => undefined);
+        return { ok: true }; // 幂等:没在跑也算停住了
     });
 
     ipcMain.handle('watch-status', (): WatchStatus | null => {
-        // 监听可能被自己停掉(用户手动关了监听窗口),此时对象还在但已不 running,顺手清干净
-        if (activeWatcher && !activeWatcher.getStatus().running) {
-            activeWatcher = null;
-        }
-        return activeWatcher ? activeWatcher.getStatus() : null;
+        // 跑过又停了(比如用户手动关掉了监听窗口)时给最后一次快照,而不是抹成一片空白
+        return watchManager.status(DEFAULT_WATCH_TASK);
     });
 
     ipcMain.handle('open-watch-dir', async (): Promise<string> => {
@@ -794,6 +843,102 @@ function registerIpc(): void {
         return watchDir;
     });
 
+    // ── 任务表的增删改查与逐条起停 ─────────────────────────────────────
+    // 任务落盘的理由很简单:监听是长跑活,配好三五个盯着的页面之后,重启程序不该让人从头再填。
+
+    ipcMain.handle(
+        'watch-tasks-list',
+        (): { tasks: WatchTaskConfig[]; statuses: Array<{ id: string; status: WatchStatus }> } => {
+            return { tasks: loadWatchTasks(watchTasksPath).tasks, statuses: watchManager.list() };
+        }
+    );
+
+    ipcMain.handle(
+        'watch-task-save',
+        (_e, task: WatchTaskConfig): { tasks: WatchTaskConfig[] } => {
+            const next = upsertWatchTask(loadWatchTasks(watchTasksPath), task);
+            saveWatchTasks(watchTasksPath, next);
+            return { tasks: next.tasks };
+        }
+    );
+
+    ipcMain.handle(
+        'watch-task-delete',
+        async (_e, id: string): Promise<{ tasks: WatchTaskConfig[] }> => {
+            // 删之前先停:留着一个跑着的任务却没有它的配置,面板上就成了关不掉的幽灵
+            await watchManager.stop(id).catch(() => undefined);
+            const next = removeWatchTask(loadWatchTasks(watchTasksPath), id);
+            saveWatchTasks(watchTasksPath, next);
+            return { tasks: next.tasks };
+        }
+    );
+
+    ipcMain.handle(
+        'watch-task-start',
+        async (e, id: string): Promise<{ ok: boolean; error?: string }> => {
+            const task = loadWatchTasks(watchTasksPath).tasks.find((t) => t.id === id);
+            if (!task) {
+                return { ok: false, error: `任务「${id}」不在任务表里(可能刚被删掉)。` };
+            }
+            if (watchManager.isRunning(id)) {
+                return { ok: false, error: `任务「${id}」已经在运行中。` };
+            }
+            if (!task.url.trim()) {
+                return { ok: false, error: `任务「${id}」没填要监听的网址。` };
+            }
+            if (!task.extract) {
+                return { ok: false, error: `任务「${id}」没配采集规则,监听会采不到任何东西。` };
+            }
+            return startWatchTask(id, optionsOfTask(task), e.sender);
+        }
+    );
+
+    ipcMain.handle('watch-task-stop', async (_e, id: string): Promise<{ ok: boolean }> => {
+        await watchManager.stop(id).catch(() => undefined);
+        return { ok: true };
+    });
+
+    /** 一键启动任务表里所有勾了「随全部启动」的任务;逐条报结果,一条失败不影响其余 */
+    ipcMain.handle(
+        'watch-tasks-start-all',
+        async (e): Promise<Array<{ id: string; ok: boolean; error?: string }>> => {
+            const tasks = loadWatchTasks(watchTasksPath).tasks.filter(
+                (t) => t.enabled && t.url.trim() && t.extract && !watchManager.isRunning(t.id)
+            );
+            const results: Array<{ id: string; ok: boolean; error?: string }> = [];
+            for (const t of tasks) {
+                // 串行起:每条都要连浏览器/开窗,并发起会在用户眼前同时弹一排窗口
+                const r = await startWatchTask(t.id, optionsOfTask(t), e.sender);
+                results.push({ id: t.id, ...r });
+            }
+            return results;
+        }
+    );
+
+    ipcMain.handle('watch-stop-all', async (): Promise<{ ok: boolean }> => {
+        await watchManager.stopAll().catch(() => undefined);
+        return { ok: true };
+    });
+
+    // 退出前把监听窗口收干净。连接一断,我们开出来的窗**会留在用户的浏览器里** ——
+    // 单任务时是一扇空白窗,多任务时就是一排,而用户根本不知道那是谁开的。
+    // 所以拦一次退出、收完再退;收尾最多等 3 秒,卡住也绝不把程序留在退不掉的状态。
+    let watchClosing = false;
+    app.on('before-quit', (e) => {
+        if (watchClosing || watchManager.runningIds().length === 0) {
+            return;
+        }
+        watchClosing = true;
+        e.preventDefault();
+        logInfo('旁路监听:程序退出中,正在关掉监听窗口…');
+        const guard = new Promise<void>((resolve) => setTimeout(resolve, 3000));
+        void Promise.race([watchManager.stopAll().catch(() => undefined), guard]).then(() =>
+            app.quit()
+        );
+    });
+
+    // 列出可用后处理器插件(驱动渲染进程的可选插件列表)。
+    // 银行整合工具的 description/examples 支持经 bank-integrate.json 各 mode 可选覆盖(缺省用内置文案)。
     ipcMain.handle('list-plugins', () => {
         return applyBankConfigToManifests(
             listPostProcessors(),

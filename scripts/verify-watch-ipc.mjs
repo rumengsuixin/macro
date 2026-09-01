@@ -16,7 +16,12 @@ const html = fs.readFileSync('src/renderer/index.html', 'utf-8');
 // 「noDefaults 还在不在」与它写在哪个文件里无关,而写死单个文件路径会让每次拆分都误报一次。
 const watcher = fs
     .readdirSync('src/core')
-    .filter((n) => n === 'passive-watcher.ts' || (n.startsWith('watch-') && n.endsWith('.ts')))
+    .filter(
+        (n) =>
+            n === 'passive-watcher.ts' ||
+            n === 'window-pool.ts' ||
+            (n.startsWith('watch-') && n.endsWith('.ts'))
+    )
     .map((n) => fs.readFileSync('src/core/' + n, 'utf-8'))
     .join('\n');
 
@@ -34,6 +39,14 @@ const CHANNELS = {
     'watch-stop': 'stopWatch',
     'watch-status': 'watchStatus',
     'open-watch-dir': 'openWatchDir',
+    // 多任务:任务表的增删改查与逐条起停。断了其中一段,面板上就会出现「点了没反应」
+    'watch-tasks-list': 'listWatchTasks',
+    'watch-task-save': 'saveWatchTask',
+    'watch-task-delete': 'deleteWatchTask',
+    'watch-task-start': 'startWatchTask',
+    'watch-task-stop': 'stopWatchTask',
+    'watch-tasks-start-all': 'startAllWatchTasks',
+    'watch-stop-all': 'stopAllWatch',
 };
 const PUSH_CHANNEL = 'watch-update';
 
@@ -75,6 +88,7 @@ const IDS = [
     'watch-row-profile', 'watch-row-endpoint', 'watch-copy-extract',
     'watch-start', 'watch-stop', 'watch-open-dir', 'watch-status', 'watch-status-text', 'watch-events',
     'watch-download', 'watch-rowkey',
+    'watch-task-name', 'watch-task-save', 'watch-tasks', 'watch-start-all', 'watch-stop-all',
 ];
 const missing = IDS.filter((id) => !html.includes(`id="${id}"`));
 check(missing.length === 0, IDS.length + ' 个元素 id 都在 index.html 里', missing.length ? '缺:' + missing.join('、') : '');
@@ -82,7 +96,12 @@ check(missing.length === 0, IDS.length + ' 个元素 id 都在 index.html 里', 
 console.log('\n【三b】下载捕获这条支线也四段贯通');
 check(renderer.includes('downloadPattern,'), '渲染层把通配传了下去');
 check(preload.includes('downloadPattern?: string;'), 'preload 类型带上了它');
-check(main.includes("path.join(watchDir, 'downloads')"), '主进程把落盘目录钉死在 watch/downloads(不让用户填路径)');
+// 目录仍然由程序算、不让用户填(填错路径是穿越与误写的第一来源),
+// 但多任务后必须**每个任务一间**:混在一起时跨任务同名下载会互相顶掉。
+check(
+    main.includes("path.join(base, 'downloads')") && main.includes('taskOutDir(watchDir, id)'),
+    '下载目录由程序算,且每个任务一间(watch/<任务id>/downloads)'
+);
 check(main.includes('watch-update'), '捕获到下载有推送回 UI 的通道');
 check(renderer.includes("info.kind === 'download'"), '渲染层认得 download 这类事件');
 
@@ -97,6 +116,21 @@ check(watcher.includes('checkEmptyHarvest'), '内核判「什么也没采到」'
 check(main.includes('empty: info.empty,'), '主进程把 empty 推给了 UI');
 check(renderer.includes('info.empty'), '渲染层据此把措辞说得和正常轮次不一样');
 check(renderer.includes('consecutiveEmpty'), '状态行也显示连续空采集轮次');
+
+console.log('\n【三d】多任务这条支线');
+check(main.includes('new WatchManager()'), '主进程改由 WatchManager 承载(不再是单个 activeWatcher)');
+check(main.includes("const DEFAULT_WATCH_TASK = 'default'"), "老的三个频道映射到固定任务 id default(单任务用法一字未改)");
+check(main.includes('taskId: id'), '每条推送都带 taskId —— 否则多路事件混在一起分不清谁是谁');
+check(preload.includes('taskId?: string;'), 'preload 事件类型带上了 taskId');
+check(renderer.includes('info.taskId'), '渲染层按 taskId 给事件行标出处');
+check(main.includes("app.on('before-quit'"), '退出前收尾监听窗口 —— 否则我们开的窗会留在用户的浏览器里');
+// 停单条必须只关它自己那扇窗:用 closeAll 会把同一台浏览器上别的任务的窗一起关掉
+// 停单条任务时若图省事调 closeAll,会把同一台浏览器上**别的任务**的窗一并关掉 ——
+// 症状是「停了 A,B 也不采了」,而 B 的状态还显示运行中,极难查。
+check(
+    /async stop\(id: string\)[\s\S]*?closeSlot\(id\)/.test(watcher),
+    '停单个任务只关它那一扇窗(closeSlot,不是 closeAll)'
+);
 
 console.log('\n【四】安全底线(改坏了就等于在用户浏览器里乱来)');
 check(watcher.includes('noDefaults: true'), '监听连接用 noDefaults —— 否则会接管用户自己的下载');

@@ -205,7 +205,7 @@
 <main>
 
 <h1>旁路监听扩展设计</h1>
-<p class="sub">多任务 · 三态窗口池 · 差分驱动的深度 —— 2026-08-31 设计稿，第 0~4 步已落地、第 5 步前置已实测</p>
+<p class="sub">多任务 · 三态窗口池 · 差分驱动的深度 —— 2026-08-31 设计稿，第 0~5 步已落地,余「深度」与「出口」两步</p>
 
 <div class="box">
     <p><strong>一句话</strong>:把旁路监听从「一次盯一个页面的小工具」变成「能盯一批页面、且平时几乎不占资源的常驻哨兵」,
@@ -375,7 +375,7 @@
         <tr><td><code>core/watch-task.ts</code></td><td>借窗 → goto → extract → diff → 落盘 → 还窗</td>
             <td>持有该任务的 diff 状态与输出目录</td></tr>
         <tr><td><code>core/watch-scheduler.ts</code></td><td>按 nextDue 排队、限并发 tick</td>
-            <td>第 5 步落地。第 3 步的节奏仍留在门面里的 <code>setTimeout</code> 链 —— 只有一个任务时无队可排</td></tr>
+            <td><strong>第 5 步已落地</strong>。第 3 步的节奏原留在门面里的 <code>setTimeout</code> 链,现整条并入调度层 —— 门面退化成「只有一个任务的 manager」,一轮怎么跑只写一处</td></tr>
         <tr><td><code>core/row-diff.ts</code></td><td>行级 diff(纯函数)</td><td>离线可测,零运行时风险</td></tr>
         <tr><td><code>storage/watch-task-store.ts</code></td><td><code>watch-tasks.json</code> 读写</td>
             <td>走 <code>json-config.ts</code> 骨架,落 <code>dataRoot/config/</code>,符合「运行时配置统一收于 config/」</td></tr>
@@ -405,7 +405,7 @@
         其余 alert/confirm/prompt 才取 dismiss 这一侧。实测中该弹窗确实弹出并被 accept,回收耗时 60 余毫秒。
         另一处偏离见 §三 落地修正(空转降级改为阈值门控);「这轮要不要先导航」也没记标志位,
         改为<strong>读当前 URL 判空白页</strong> —— 标志位会在上一轮 goto 失败或页面自己跳走时说谎。</li>
-    <li><strong>多任务</strong> —— <code>watch-tasks.json</code> + scheduler + 每任务独立输出目录
+    <li><strong>多任务</strong> ✅ <strong>已落地</strong>(<code>core/watch-scheduler.ts</code> + <code>core/watch-manager.ts</code> + <code>storage/watch-task-store.ts</code>)—— <code>watch-tasks.json</code> + scheduler + 每任务独立输出目录
         (<code>watch/&lt;任务id&gt;/</code>,下载子目录也隔离,否则跨任务 dedupe 撞名)。
         <code>activeWatcher</code> 换成 <code>WatchManager</code>,IPC 扩为增删改查 + 起停,
         <strong>保留现有三个 handler 语义映射到「默认任务」</strong>让 <code>verify-watch-ipc</code> 继续过。UI 改任务列表。
@@ -421,7 +421,18 @@
         (两次实测分别挑中用户页与监听窗口)—— 同时开两条路时,回放可能把监听窗口当目标页去驱动。
         本步须让回放侧显式排除我们自己开的窗(监听窗口的 targetId 是已知的,不该靠运气)。
         <br>· 另复现一条既有的回放侧行为:回放连接在场时,<strong>用户自己的下载</strong>会被它按浏览器级设置接管 ——
-        与监听无关,但同时开两条路时用户会感知到,属本步要在文档里讲清的边界。</li>
+        与监听无关,但同时开两条路时用户会感知到,属本步要在文档里讲清的边界。
+        <br><strong>〔落地订正〕</strong>三处与本稿不同:
+        ① <strong>并发上限是全局的,窗口容量仍按每台浏览器算</strong> —— 本稿把两者当一回事,实际判据不同
+        (前者防把用户机器跑满,后者防某台浏览器窗口过多),合成一个反而两头都说不清;
+        ② <strong>续期从「跑完」算起</strong>而非从「到点」算起,等价于原来那条 <code>setTimeout</code> 链的语义 ——
+        照「到点」续期会在一轮拖长时积压出补跑,而监听要的是「别叠轮」不是「别漏轮」;
+        ③ 顺手补掉了本稿没写、但多任务会放大的两个洞:回放接管时可能挑中监听窗口
+        (进程级 <code>watch-registry.ts</code> 登记自家 targetId,回放<strong>挑目标页之前</strong>先摘掉,
+        判据是 targetId 而非 URL —— 被监听页与被回放页完全可能同址)、
+        程序退出时监听窗口留在用户浏览器里(<code>before-quit</code> 拦一次先收尾,3 秒兜底)。
+        自检:<code>verify-watch-scheduler.mjs</code>(注入时钟离线 8 场)+ <code>verify-watch-tasks.mjs</code>(离线 7 场),
+        <code>verify-watch-ipc</code> 扩到 42 项。</li>
     <li><strong>深度</strong> —— <code>maxPages</code>(缺省 1)+ 差分下钻(只对 <code>diff.added/changed</code> 的行开详情页,
         <strong>借同一槽位</strong>不额外开窗,复用 <code>resume-store</code> 形状)。
         加<strong>单轮耗时预算</strong>:超了停止本轮下钻并<strong>明确告警说明这轮没钻完</strong> ——
