@@ -1144,6 +1144,9 @@
 
         .watch-tasks {
             max-height: 160px;
+            /* 必须有下限:专注模式下 .watch-body 高度被钉死,而 overflow:auto 的 flex 项自动最小尺寸是 0 ——
+               整块面板的溢出会全压到这里,把它压成一条看不清的缝。有下限则改由 .watch-body 自己滚。 */
+            min-height: 72px;
             overflow: auto;
             border: 1px solid var(--border);
             border-radius: var(--r-sm);
@@ -1199,6 +1202,8 @@
         /* 最近事件:只留最近若干条,长跑任务不该把内存喂给日志 */
         .watch-events {
             max-height: 150px;
+            /* 同 .watch-tasks:不给下限,专注模式下会被压扁 */
+            min-height: 60px;
             overflow: auto;
             border: 1px solid var(--border);
             border-radius: var(--r-sm);
