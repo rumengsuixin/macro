@@ -11,7 +11,14 @@ const main = fs.readFileSync('src/main/main.ts', 'utf-8');
 const preload = fs.readFileSync('src/main/preload.ts', 'utf-8');
 const renderer = fs.readFileSync('src/renderer/renderer.ts', 'utf-8');
 const html = fs.readFileSync('src/renderer/index.html', 'utf-8');
-const watcher = fs.readFileSync('src/core/passive-watcher.ts', 'utf-8');
+// 安全底线是对**整个监听内核**的断言,不是对某个文件的。内核已按职责拆成 watch-host /
+// watch-window / watch-download / watch-task + passive-watcher 门面,故这里读整组文件拼起来查 ——
+// 「noDefaults 还在不在」与它写在哪个文件里无关,而写死单个文件路径会让每次拆分都误报一次。
+const watcher = fs
+    .readdirSync('src/core')
+    .filter((n) => n === 'passive-watcher.ts' || (n.startsWith('watch-') && n.endsWith('.ts')))
+    .map((n) => fs.readFileSync('src/core/' + n, 'utf-8'))
+    .join('\n');
 
 let pass = 0;
 let fail = 0;

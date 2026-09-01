@@ -357,12 +357,16 @@
     <tbody>
         <tr><td><code>core/watch-host.ts</code></td><td>provider 启动、<code>connectOverCDP</code>、默认 context、disconnected</td>
             <td><strong>每浏览器一个</strong>,引用计数;N 个任务只连一次,AdsPower 那个 ≥1s 限速接口也只调一次</td></tr>
+        <tr><td><code>core/watch-window.ts</code></td><td>一扇窗的机械动作:开 / 最小化 / 顶回满速 / 关</td>
+            <td>第 3 步落地。<strong>完全不知道「任务」是什么</strong> —— 窗口池里的「一个槽位」就是它</td></tr>
+        <tr><td><code>core/watch-download.ts</code></td><td>per-target <code>Fetch</code> 下载捕获</td>
+            <td>第 3 步落地。与窗口同寿命但自成一事,故未并进窗口层</td></tr>
         <tr><td><code>core/window-pool.ts</code></td><td>三态窗口池:借 / 还 / 降级 / 置换</td>
-            <td><strong>完全不知道「任务」是什么</strong>,只管槽位与租约 —— 因此可单独测</td></tr>
+            <td>第 4 步落地,管的是<strong>多个</strong> <code>watch-window</code> 槽位与租约。第 3 步不预建 —— 只有一个槽位时,池里没有可置换的东西</td></tr>
         <tr><td><code>core/watch-task.ts</code></td><td>借窗 → goto → extract → diff → 落盘 → 还窗</td>
             <td>持有该任务的 diff 状态与输出目录</td></tr>
         <tr><td><code>core/watch-scheduler.ts</code></td><td>按 nextDue 排队、限并发 tick</td>
-            <td>避免多任务同时到点造成尖峰</td></tr>
+            <td>第 5 步落地。第 3 步的节奏仍留在门面里的 <code>setTimeout</code> 链 —— 只有一个任务时无队可排</td></tr>
         <tr><td><code>core/row-diff.ts</code></td><td>行级 diff(纯函数)</td><td>离线可测,零运行时风险</td></tr>
         <tr><td><code>storage/watch-task-store.ts</code></td><td><code>watch-tasks.json</code> 读写</td>
             <td>走 <code>json-config.ts</code> 骨架,落 <code>dataRoot/config/</code>,符合「运行时配置统一收于 config/」</td></tr>
