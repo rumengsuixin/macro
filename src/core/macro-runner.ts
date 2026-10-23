@@ -72,7 +72,7 @@ import {
     checkExprSyntax,
     sectionEnabled,
 } from './request-rewrite';
-import { TimelineRecorder } from './timeline-recorder';
+import { TimelineRecorder, fileStamp } from './timeline-recorder';
 import { RecordBodyIndex } from './record-body-index';
 import { JsHookIndex } from './js-hook-index';
 import {
@@ -3051,14 +3051,40 @@ export class MacroRunner {
 
     /** 出错时截图保存到 errors/ 目录 */
     private async captureErrorScreenshot(page: Page): Promise<string | undefined> {
+        let filePath = ''; // 只记自己用 'wx' 占到的名字,失败清理时绝不碰别人的
         try {
             if (!fs.existsSync(this.errorDir)) {
                 fs.mkdirSync(this.errorDir, { recursive: true });
             }
-            const filePath = path.join(this.errorDir, `error-${timestamp()}.png`);
+            // 毫秒级戳 + 撞名补序号:同一秒连续出错 / 多个宏同时回放出错,截图不互相覆盖。
+            // 用 'wx'(已存在即失败)先占住文件名再截图——只查 existsSync 的话,同时失败的两个回放
+            // 会在彼此写盘前都判「不存在」而选中同一个名字(实测同毫秒撞上过)。
+            const stamp = fileStamp();
+            for (let n = 0; ; n++) {
+                const candidate = path.join(this.errorDir, n === 0 ? `error-${stamp}.png` : `error-${stamp}-${n}.png`);
+                try {
+                    fs.closeSync(fs.openSync(candidate, 'wx'));
+                    filePath = candidate;
+                    break;
+                } catch (err) {
+                    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+                        throw err;
+                    }
+                }
+            }
             await page.screenshot({ path: filePath, fullPage: true });
             return filePath;
         } catch {
+            // 名字占住了但截图失败(页面已关等):删掉占位的空文件,别在 errors/ 里留 0 字节图
+            if (filePath) {
+                try {
+                    if (fs.statSync(filePath).size === 0) {
+                        fs.rmSync(filePath, { force: true });
+                    }
+                } catch {
+                    /* 占位文件本就不在,忽略 */
+                }
+            }
             return undefined;
         }
     }
@@ -3121,14 +3147,4 @@ async function firstVisible(loc: Locator): Promise<Locator | null> {
 /** 转义属性值中的双引号,用于 [attr="value"] */
 function cssAttrEscape(value: string): string {
     return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
-
-/** 生成形如 20260622-153012 的时间戳 */
-function timestamp(): string {
-    const d = new Date();
-    const pad = (n: number): string => String(n).padStart(2, '0');
-    return (
-        `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}` +
-        `-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-    );
 }
