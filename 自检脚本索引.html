@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自检脚本索引</title>
+<style>
+    :root {
+        --bg: #f7f8fa; --fg: #1f2328; --muted: #59636e; --card: #ffffff;
+        --line: #d1d9e0; --accent: #0969da; --code-bg: #eff2f5;
+    }
+    @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+            --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --card: #151b23;
+            --line: #3d444d; --accent: #4493f8; --code-bg: #212830;
+        }
+    }
+    :root[data-theme="dark"] {
+        --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --card: #151b23;
+        --line: #3d444d; --accent: #4493f8; --code-bg: #212830;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.65 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+    main { max-width: 980px; margin: 0 auto; padding: 24px 16px 64px; }
+    h1 { font-size: 24px; margin: 0 0 8px; }
+    h2 { font-size: 18px; margin: 32px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+    p.lead { color: var(--muted); margin: 0 0 16px; }
+    .note { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 10px 14px; }
+    dl { margin: 0; }
+    dt { font-weight: 600; margin-top: 12px; }
+    dd { margin: 2px 0 0 0; color: var(--fg); }
+    code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font: 13px/1.5 Consolas, "Cascadia Mono", monospace; overflow-wrap: anywhere; }
+    .tag { display: inline-block; font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; margin-left: 6px; font-weight: 400; }
+</style>
+</head>
+<body>
+<main>
+<h1>自检脚本索引</h1>
+<p class="lead">二爪鱼 <code>scripts/verify-*.mjs</code> 等自检脚本各测什么、需要什么前置。脚本名大多自解释,这里只补「测住了哪些容易回归的点」。</p>
+
+<div class="note">
+    <strong>前置(统一说明一次)</strong>:多数自检需先 <code>npm run build</code>;E2E 需 <code>MACRO_HEADLESS=1</code>;本机缺 headless_shell 时前置 <code>PLAYWRIGHT_BROWSERS_PATH=&lt;repo&gt;/build/ms-playwright</code> 走捆绑 Chromium。<br>
+    <strong>环境变量</strong>:<code>MACRO_HEADLESS=1</code>(无头)· <code>MACRO_TIMEOUT=60000</code>(回放全局超时,慢站调大)· 环境若已设 <code>ELECTRON_RUN_AS_NODE=1</code> 务必用 <code>npm start</code> 而非 <code>electron .</code>。
+</div>
+
+<h2>提取 / 翻页 / 回放核心</h2>
+<dl>
+    <dt><code>verify-core.mjs</code></dt><dd>跑 demo 宏并导出 Excel。</dd>
+    <dt><code>verify-detail-list.mjs</code><span class="tag">离线</span></dt><dd>list-detail 详情页 1:N 展开:多行展开 / 父字段逐行重复 / 0 命中保一行 / 不设该字段向后兼容。</dd>
+    <dt><code>verify-resume.mjs</code><span class="tag">本机 http</span></dt><dd>list-detail 补抓:首跑部分失败→二跑只补失败项且已成功项 hits 不增(真没重访);1:N 行数由快照定、列表字段取新值、详情字段用旧值;<code>default</code> 不误判成 ok;0 命中=empty 会重试;签名精度(详情侧变更作废并轮转 <code>.bak</code>,列表侧与 label·order·hidden 变更仍复用);坏行容忍;增量落盘(取消后前 N 项已在盘上);全量跑不翻倍;不传第 5 参零文件产生。</dd>
+    <dt><code>verify-pagination.mjs</code><span class="tag">需网络</span></dt><dd>翻页 3 页 30 行。</dd>
+    <dt><code>verify-pagination-unlimited.mjs</code><span class="tag">本机 http</span></dt><dd>总页数 0 = 不限:末页无按钮 / 有界回归 / 末页死链三场景。</dd>
+    <dt><code>verify-pagination-append.mjs</code><span class="tag">离线</span></dt><dd>追加式加载更多:不限/有界只采新增行零重复;不标 append 仍是整表重采;死按钮据「项数未增加」收尾;list-action 每项只点一次;runner 端到端接线。</dd>
+    <dt><code>verify-cancel.mjs</code></dt><dd>运行中停止,两用例:卡在慢步骤 + 卡在 list-detail 提取阶段不得误报成功。</dd>
+    <dt><code>verify-popup-wait.mjs</code> / <code>verify-popup-refocus.mjs</code></dt><dd>新窗口等待竞态 / 活动页弹窗关闭后自动回切存活页。</dd>
+    <dt><code>verify-stepurls.mjs</code></dt><dd>回放回填步骤来源 URL。</dd>
+    <dt><code>verify-selector-class.mjs</code></dt><dd>稳定类判定。</dd>
+    <dt><code>verify-list-action-multi.mjs</code></dt><dd>list-action 多动作 + scope 点击序列。</dd>
+    <dt><code>verify-list-action-filter.mjs</code></dt><dd>list-action 行级筛选:text / AND / OR / exists / attr / 数值 / 失败即安全。</dd>
+    <dt><code>verify-list-action-action-filter.mjs</code></dt><dd>list-action 动作级 gate + 收尾 finally:弹窗内取值过滤 / abort·skip 差异 / finally 每行清场。</dd>
+    <dt><code>verify-field-transform.mjs</code><span class="tag">离线</span></dt><dd>字段清洗链 + 列规格出表。</dd>
+    <dt><code>verify-replay-profile.mjs</code><span class="tag">离线</span></dt><dd>回放档加载/归一 + runner 接线 / 退避 / 延时。</dd>
+    <dt><code>verify-captures.mjs</code></dt><dd>选择器上下文旁车往返。</dd>
+</dl>
+
+<h2>业务宏库(1epin)</h2>
+<dl>
+    <dt><code>verify-1epin-transform.mjs</code><span class="tag">离线</span></dt><dd>1epin 清洗链,读真实宏文件(含金额货币符号位置断言)。</dd>
+    <dt><code>verify-1epin-selectors.mjs</code><span class="tag">离线</span></dt><dd>三条线全列 + <code>:has()</code>/<code>:text-is()</code> 标签定位,合成 DOM。</dd>
+</dl>
+
+<h2>后处理器 / 配置 / 钩子</h2>
+<dl>
+    <dt><code>verify-merge.mjs</code></dt><dd>合并后处理器。</dd>
+    <dt><code>verify-merge-config.mjs</code></dt><dd>合并配置驱动:默认乱表 / matchSheet·match 命中裁出干净表 / 首次生成模板 / <code>addColumns</code> 从文件名提日期成首列 / <code>output.fileName</code> 占位符与消毒。</dd>
+    <dt><code>verify-export-rows-excel.mjs</code><span class="tag">离线</span></dt><dd>宏级导出文件名:占位符渲染 / date·time 从 stamp 派生 / 消毒防目录穿越 / 空模板与扩展名回退 / 无数据行安全跳过 / ColumnSpec 列名列序隐藏列 / merge 产物名优先级链。</dd>
+    <dt><code>verify-bank-integrate.mjs</code></dt><dd>银行整合 5 代号真跑 exe。</dd>
+    <dt><code>verify-bank-config-override.mjs</code><span class="tag">离线</span></dt><dd><code>bank-integrate.json</code> 覆盖工具描述/示例。</dd>
+    <dt><code>verify-bank-template.mjs</code></dt><dd><code>bank-integrate.json</code> 按平台预置模板首次拷贝。</dd>
+    <dt><code>verify-config-center.mjs</code><span class="tag">离线</span></dt><dd>配置中心 bank 表单读写往返 + 空值归一 + 首次生成。</dd>
+    <dt><code>verify-hooks.mjs</code></dt><dd>事件钩子:本机 http 收 webhook / JSON 转义 / 静默 / 穿越拒写。</dd>
+</dl>
+
+<h2>外部浏览器</h2>
+<dl>
+    <dt><code>verify-browser-provider.mjs</code><span class="tag">离线</span></dt><dd>提供方抽象:注册表与自定义 provider 注入 / manual 端点归一 / adspower 接口拼装、<code>code!=0</code> 解析、限速 ≥1s / <code>launchMode</code> 白名单脏值回退 builtin / 本机判定(局域网 IP 不误判跨机)。</dd>
+    <dt><code>verify-external-browser-replay.mjs</code></dt><dd>接管外部浏览器 E2E:自起带调试口的 chromium 冒充外部浏览器(零商业软件依赖);断言步骤 / 提取 / 拦截改写 / 反检测确被跳过 / 拆机不误关且 stop 必调;四项定制能力只打能力矩阵不断言。</dd>
+    <dt><code>verify-adspower-attach.mjs</code><span class="tag">需手动开环境</span></dt><dd>接管型 provider:连得上 / 不代启动 / 不关用户浏览器。</dd>
+</dl>
+
+<h2>旁路监听</h2>
+<dl>
+    <dt><code>verify-passive-watcher.mjs</code></dt><dd>端到端:采得到数据 + 用户页 URL / 内容 / 降频 / 可见性全程不变 + 三类异常(浏览器被关 / 登录失效 / 手动关窗);双基线——对照采样已 hidden 就跳过遮挡判据而非误报。</dd>
+    <dt><code>verify-watch-download.mjs</code></dt><dd>下载捕获圈得住也圈得准:自己的字节完整落自己目录、用户下载目录零留痕、用户自己的下载照常、通配写 <code>*</code> 被拒且监听不白屏。</dd>
+    <dt><code>verify-watcher-focus-scope.mjs</code></dt><dd>焦点模拟只作用于自己的 target(按 rAF 档位判,不比严格相等)。</dd>
+    <dt><code>verify-watch-ipc.mjs</code><span class="tag">离线</span></dt><dd>监听 UI↔IPC 全部接线 + 安全底线,读整组 <code>watch-*.ts</code> 与 <code>window-pool.ts</code> 文本。</dd>
+    <dt><code>verify-watch-scheduler.mjs</code><span class="tag">离线</span></dt><dd>调度层(注入时钟):到点顺序 / 并发上限 / 绝不叠轮 / 续期从跑完算起 / 一轮抛异常不掀掉调度 / 注销与 runNow。</dd>
+    <dt><code>verify-watch-tasks.mjs</code><span class="tag">离线</span></dt><dd>多任务:任务表往返与脏值收敛、<code>allowRecycle</code> 按 refresh 推、id 撞车与顺序、任务目录名逃不出 <code>watch/</code>、<code>hostKeyOf</code> 连接复用判据、回放挑页之前摘掉监听窗口且判据是 targetId 而非 URL。</dd>
+    <dt><code>verify-watch-empty.mjs</code><span class="tag">约 1.5 分钟</span></dt><dd>空采集告警 + 行键端到端:逐轮累加只报一次 / 恢复后复位 / single 模式字段全空也算空 / rowKey 让改值不被记成增删。慢是因为 list 模式一行没命中时 extractor 空等 30 秒。</dd>
+    <dt><code>verify-row-diff.mjs</code><span class="tag">离线</span></dt><dd>行级 diff:增删改归位 / 一行多字段扁平 + 行数去重 / 无 rowKey 退化成增删 / 字段顺序无关 / 缺键兜底计数 / 重复键按序配对 / massRemoval 两道门槛与「整批换新」不误判 / 摘要只省展示不丢数据。</dd>
+    <dt><code>verify-window-pool.mjs</code></dt><dd>三态窗口池:离线用假窗口钉死借还幂等 / 三态判据 / Belady 淘汰「下次到点最远」而非 LRU / 在租·忙·不可回收·超限不丢数据;在线用真 Chrome 证空转往返采得到新数据、挂 beforeunload 的页也收得掉、关空转窗只重开一扇。</dd>
+    <dt><code>verify-watch-multi.mjs</code></dt><dd>多任务前置:一条连接开多扇窗同时各自满速 / 两扇窗互不牵连 / 监听连接(noDefaults)与回放连接同连一台浏览器互不污染;并钉住「回放接管挑现有页时可能挑中监听窗口」这条风险。</dd>
+    <dt><code>verify-watch-live.mjs</code><span class="tag">真机</span></dt><dd>在用户已开的真实 AdsPower 环境里跑监听、盯本地陪练页:空采集告警 / 批量丢失 / 下载捕获 / 空转唤回先导航 / 手动关窗停止 / 零残留 + 用户原有页面地址一字未变。需先开环境并起陪练页 <code>node scripts/watch-demo-server.mjs</code>。</dd>
+</dl>
+
+<h2>旁路监听可行性探测(一次性实测,结论见 <code>旁路监听可行性实测.html</code>)</h2>
+<dl>
+    <dt><code>verify-nodefaults</code></dt><dd><code>connectOverCDP</code> 带不带 <code>noDefaults</code> 对用户页焦点的 A/B 对照。</dd>
+    <dt><code>verify-focus-real</code> / <code>verify-focus-sanity</code></dt><dd>用 Win32 前台窗口 + 裸 CDP 重测「是否抢焦点」,及 <code>document.hasFocus()</code> 失灵的阴性对照。</dd>
+    <dt><code>verify-passive-topology</code> / <code>2</code> / <code>3</code></dt><dd>监听拓扑地基假设三轮实测:CDP 多客户端并存 / 裸 CDP 开独立窗口能否被 Playwright 认领 / 用户页焦点·滚动·DOM 是否被动过;第三轮换系统真实 Chrome 复现 AdsPower 场景。</dd>
+    <dt><code>verify-download-scoped</code> · <code>verify-download-scope-precise</code> · <code>verify-download-via-fetch</code> · <code>verify-download-no-trace</code></dt><dd>下载行为的隔离单元、改走 CDP Fetch 取字节、三种收尾动作谁零留痕(结论:<code>failRequest(Aborted)</code>)。</dd>
+</dl>
+
+<h2>拦截器纯逻辑(离线)</h2>
+<dl>
+    <dt><code>verify-request-rewrite</code></dt><dd>body 改写(含嵌套追加、原型污染防护)。</dd>
+    <dt><code>verify-response-rewrite</code></dt><dd>响应头改写。</dd>
+    <dt><code>verify-response-body-rewrite</code></dt><dd>响应体 / 状态码 / mock 决策:动作探测 / 状态码 clamp / when 门槛 / setBody 优先与空串 / mock 缺省 200 / 旧只改头规则不受影响。</dd>
+    <dt><code>verify-response-trigger</code></dt><dd>响应触发判定。</dd>
+    <dt><code>verify-var-capture</code></dt><dd>captures 变量捕获:extractVarsFrom / captureWhenMet / captureNeedsBody / 合并优先级「池 &lt; 本次 extract」/ 嵌套注入 / 归一化分闸兼容。</dd>
+    <dt><code>verify-block-match</code></dt><dd>blocks 复合匹配:各条件组 AND / 缺省不校验 / 旧配置兼容 / when 失败即安全 / 首个全条件命中不被遮蔽 / includeResend。</dd>
+    <dt><code>verify-section-toggle</code></dt><dd>支路级分闸 <code>sections</code>:显式关某支路 / 缺键默认启用 / 无 sections 向后兼容 / 白名单归一化 / 运行端分闸仿真。</dd>
+    <dt><code>verify-timeline-recorder</code></dt><dd>时间线记录器。</dd>
+    <dt><code>verify-record-body-index</code></dt><dd>saveBodies 精确索引:req/res 两 kind、同 requestId 串联、networkId join 键、URL 相同靠 requestId 区分、懒建、熔断。</dd>
+</dl>
+
+<h2>拦截器回放端 E2E</h2>
+<dl>
+    <dt>各测一支路(名自解释)</dt><dd><code>verify-replay-intercept</code> · <code>verify-resend</code> · <code>verify-resend-headers</code> · <code>verify-resend-replace</code> · <code>verify-response-header-replay</code> · <code>verify-request-header-replay</code> · <code>verify-dump-body</code> · <code>verify-body-replace</code> · <code>verify-hotreload</code> · <code>verify-response-trigger-replay</code> · <code>verify-response-trigger-hop</code>(when hop 断链)</dd>
+    <dt><code>verify-response-body-replay</code></dt><dd>真实响应体整体替换 / 改 status、mock 不打后端直接 fulfill、后端零命中。</dd>
+    <dt><code>verify-block-intercept</code></dt><dd>硬阻断 + 同一 URL 请求头门控:带标记头才拦、不带放行。</dd>
+    <dt><code>verify-block-hold</code></dt><dd>mode:hold 挂起放行:离线归一化 mode 白名单 + E2E continue 到达 / abort 不到达 / 决定前确被挂起。</dd>
+    <dt><code>verify-record-body</code></dt><dd>record.saveBodies:请求体 + 响应体落盘、二进制逐字节保真、req/res 按 requestId 配对、后缀推断/显式覆盖、独立于 enabled、networkId 与时间线精确 join。</dd>
+    <dt><code>verify-record-network</code> / <code>verify-timeline-replay</code></dt><dd>record 走 CDP Network:全站覆盖 + <code>loadingFailed</code> 记失败 + 响应头即写。</dd>
+    <dt><code>verify-form-json-append-replay</code></dt><dd>嵌套追加回放端:服务端实收 9.1 有 2 元素、其余字段不动;并确证 saveBodies 落盘抓的是改写前的体(仍 1 元素)——故不能拿落盘验证 rules 是否生效。</dd>
+    <dt><code>verify-capture-trigger-same-response</code></dt><dd>captures 与 responseTrigger 命中同一响应时,捕获先于触发写变量池,重发注入真实值而非空。</dd>
+    <dt><code>verify-js-hook</code></dt><dd>JS Hook 探针:主世界注入抓 fetch / JSON.stringify / btoa / 自定义签名函数明文↔密文+栈、内联/旁落、独立总闸、停用不落盘。</dd>
+</dl>
+
+<h2>录制端 CDP E2E</h2>
+<dl>
+    <dt><code>verify-request-intercept</code> / <code>verify-timeline-record</code><span class="tag">需以应用方式启 Electron</span></dt><dd>录制端拦截器与时间线。</dd>
+</dl>
+
+<h2>AI 自检</h2>
+<dl>
+    <dt><code>test-ai.mjs [profileId]</code> / <code>test-selector-fix.mjs [profileId]</code><span class="tag">需 AI 后端运行</span></dt><dd>AI 提取规则生成 / 选择器校正。</dd>
+</dl>
+</main>
+</body>
+</html>
