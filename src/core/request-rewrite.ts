@@ -14,6 +14,7 @@ import type {
     RequestSectionToggles,
     BlockRule,
     JsonAppendValue,
+    RequestRulesConfig,
 } from './macro-types';
 import { tryEvalTriggerWhen, checkExprSyntax, evalBoolExpr, type ExprContext } from './expr-eval';
 
@@ -148,6 +149,42 @@ export function sectionEnabled(
     name: keyof RequestSectionToggles
 ): boolean {
     return cfg.sections?.[name] !== false;
+}
+
+/** 回放端可独立启用的支路名(activeReplaySections 的返回元素) */
+export type ReplaySectionName =
+    | keyof RequestSectionToggles
+    | 'record'
+    | 'jsHooks';
+
+/**
+ * 回放开始前判定哪些支路生效:返回非空 = 需把整份 config 交给 runner。
+ * 普通支路 = 总闸 enabled 且 分闸未显式关 且 有规则;record / jsHooks 各凭自己的 enabled,
+ * 不看总闸与分闸。jsHooks 必须列在这里:漏了它,「只开 jsHooks」时 config 传不进 runner,探针不注入。
+ */
+export function activeReplaySections(cfg: RequestRulesConfig): Set<ReplaySectionName> {
+    const active = new Set<ReplaySectionName>();
+    const lists: Array<[keyof RequestSectionToggles, unknown[] | undefined]> = [
+        ['rules', cfg.rules],
+        ['resends', cfg.resends],
+        ['responseRules', cfg.responseRules],
+        ['requestHeaderRules', cfg.requestHeaderRules],
+        ['blocks', cfg.blocks],
+        ['dumps', cfg.dumps],
+        ['bodyReplaces', cfg.bodyReplaces],
+    ];
+    for (const [name, list] of lists) {
+        if (cfg.enabled && sectionEnabled(cfg, name) && (list?.length ?? 0) > 0) {
+            active.add(name);
+        }
+    }
+    if (cfg.record?.enabled === true) {
+        active.add('record');
+    }
+    if (cfg.jsHooks?.enabled === true) {
+        active.add('jsHooks');
+    }
+    return active;
 }
 
 /** 判定 body 类型:规则显式 > Content-Type 嗅探 > 内容嗅探(兜底 form) */

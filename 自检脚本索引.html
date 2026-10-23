@@ -135,6 +135,7 @@
     <dt><code>verify-form-json-append-replay</code></dt><dd>嵌套追加回放端:服务端实收 9.1 有 2 元素、其余字段不动;并确证 saveBodies 落盘抓的是改写前的体(仍 1 元素)——故不能拿落盘验证 rules 是否生效。</dd>
     <dt><code>verify-capture-trigger-same-response</code></dt><dd>captures 与 responseTrigger 命中同一响应时,捕获先于触发写变量池,重发注入真实值而非空。</dd>
     <dt><code>verify-js-hook</code></dt><dd>JS Hook 探针:主世界注入抓 fetch / JSON.stringify / btoa / 自定义签名函数明文↔密文+栈、内联/旁落、独立总闸、停用不落盘。</dd>
+    <dt><code>verify-jshook-gate</code></dt><dd>「只开 jsHooks」能把规则交给回放:新判定与旧支路清单在 226 种组合上逐支路一致 / 旧判定复现抓不到、新判定抓得到 / 模板默认全关仍不注入 / 中途热开时没装探针就明确提示本轮抓不到、装了就照常抓。用专用测试页 <code>scripts/jshook-test-server.mjs</code>(也可单独启动 <code>http://127.0.0.1:8892/</code> 手动在应用里试)。</dd>
 </dl>
 
 <h2>录制端 CDP E2E</h2>

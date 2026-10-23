@@ -368,6 +368,8 @@ export class MacroRunner {
     private jsHookLimitWarned = false;
     /** 注入脚本 + exposeBinding 是否已装(恒装一次,不可撤销) */
     private jsHookScriptInstalled = false;
+    /** 注入时机(首个 goto 前)是否已过:过了还没装上,中途热开也补不了装 */
+    private jsHookInstallTried = false;
 
     constructor(
         errorDir: string,
@@ -1824,6 +1826,7 @@ export class MacroRunner {
      * addInitScript/exposeBinding **不可撤销**,故恒装恒抓;「落不落盘」由 applyReplayJsHook 的 jsHookWant 热控。
      */
     private async installJsHookProbe(context: BrowserContext): Promise<void> {
+        this.jsHookInstallTried = true;
         if (this.jsHookScriptInstalled) {
             return;
         }
@@ -1965,10 +1968,17 @@ export class MacroRunner {
                 }
                 this.jsHookCount = 0; // 新一轮回放:命中计数与告警标志归零
                 this.jsHookLimitWarned = false;
-                logInfo(
-                    `JS Hook 探针:已启用,共 ${this.jsHookRules.length} 条规则;` +
-                        `输出目录:${this.dumpsDir};索引:${this.jsHookIndex.file}`
-                );
+                if (this.jsHookInstallTried && !this.jsHookScriptInstalled) {
+                    // 注入时机已过却没装上(开跑时没配 jsHooks / 注入失败):中途热开补不了装,别报「已启用」
+                    logError(
+                        'JS Hook 探针:本轮回放开始时没有装上探针,中途开启无法补装,本轮抓不到数据;下次回放生效。'
+                    );
+                } else {
+                    logInfo(
+                        `JS Hook 探针:已启用,共 ${this.jsHookRules.length} 条规则;` +
+                            `输出目录:${this.dumpsDir};索引:${this.jsHookIndex.file}`
+                    );
+                }
             } else {
                 this.jsHookIndex = null;
                 logInfo('JS Hook 探针:已停用(注入脚本仍在页面,回传将被丢弃)。');

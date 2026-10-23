@@ -83,7 +83,7 @@
 <h2>一、真毛病（顺带发现，不只是优化）</h2>
 
 <div class="item bug">
-    <h3>1. 只开 JS Hook 时探针不生效<span class="tag">已亲自核实</span></h3>
+    <h3>1. 只开 JS Hook 时探针不生效<span class="tag">✅ 2026-10-23 已修复,自检 verify-jshook-gate</span></h3>
     <p><span class="label">位置</span><code>src/main/main.ts:1370-1406</code>；对照 <code>src/core/macro-runner.ts:1830-1833</code></p>
     <p><span class="label">现状</span>决定「要不要把拦截规则交给回放引擎」的条件里列了 8 个支路，唯独漏了 jsHooks。jsHooks 按设计独立于总闸，所以总闸关、只配 jsHooks 时规则不会传过去，引擎直接 return、不注入探针。<code>verify-js-hook.mjs:140</code> 绕过 main.ts 直接把规则交给引擎，所以测不出来。</p>
     <p><span class="label">建议</span>无条件 <code>options.requestRules = requestRules</code>（引擎 1172-1179 已逐支路自判）；日志改成按支路表循环打印。</p>

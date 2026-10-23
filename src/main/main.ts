@@ -17,7 +17,7 @@ import { loadBrowserConfig, saveBrowserConfig } from '../storage/browser-config-
 import { listBrowserProviders, startExternalBrowser } from '../core/browser-providers';
 import { chromium } from 'playwright';
 import { loadRequestRules } from '../storage/request-rules-store';
-import { sectionEnabled } from '../core/request-rewrite';
+import { activeReplaySections } from '../core/request-rewrite';
 import { loadReplayProfile, resolveActiveProfile, setActiveProfile } from '../storage/replay-profile-store';
 import { loadHooksConfig, setHooksEnabled } from '../core/hooks-config';
 import { dispatchHooks } from '../core/hooks-dispatcher';
@@ -1365,76 +1365,40 @@ async function buildSessionOptions(): Promise<SessionOptions> {
     // 门槛放宽:改写(enabled+规则)或记录(record.enabled)任一开启,都把 config 带给 runner——
     // record-only(改写 enabled:false)也要能记录。两支路在 runner 内各自独立判断,互不启停。
     const requestRules = loadRequestRules(requestRulesPath);
-    // 各支路 active = 总闸 enabled 且 支路分闸 sections[支路] 未显式关 且 该支路有规则。
-    // record 独立(不看 enabled、也不看 sections,用它自己的 record.enabled)。
-    const rewriteActive =
-        requestRules.enabled && sectionEnabled(requestRules, 'rules') && requestRules.rules.length > 0;
-    const recordActive = requestRules.record?.enabled === true;
-    const resendActive =
-        requestRules.enabled &&
-        sectionEnabled(requestRules, 'resends') &&
-        (requestRules.resends?.length ?? 0) > 0;
-    const responseRuleActive =
-        requestRules.enabled &&
-        sectionEnabled(requestRules, 'responseRules') &&
-        (requestRules.responseRules?.length ?? 0) > 0;
-    const requestHeaderActive =
-        requestRules.enabled &&
-        sectionEnabled(requestRules, 'requestHeaderRules') &&
-        (requestRules.requestHeaderRules?.length ?? 0) > 0;
-    const blockActive =
-        requestRules.enabled &&
-        sectionEnabled(requestRules, 'blocks') &&
-        (requestRules.blocks?.length ?? 0) > 0;
-    const dumpActive =
-        requestRules.enabled &&
-        sectionEnabled(requestRules, 'dumps') &&
-        (requestRules.dumps?.length ?? 0) > 0;
-    const replaceActive =
-        requestRules.enabled &&
-        sectionEnabled(requestRules, 'bodyReplaces') &&
-        (requestRules.bodyReplaces?.length ?? 0) > 0;
-    if (
-        rewriteActive ||
-        recordActive ||
-        resendActive ||
-        responseRuleActive ||
-        requestHeaderActive ||
-        blockActive ||
-        dumpActive ||
-        replaceActive
-    ) {
+    // 哪些支路生效由 activeReplaySections 统一判定(含 record / jsHooks 这两个不看总闸的支路)。
+    const active = activeReplaySections(requestRules);
+    if (active.size > 0) {
         options.requestRules = requestRules;
-        if (rewriteActive) {
+        if (active.has('rules')) {
             logInfo(`回放将按 ${requestRules.rules.length} 条规则改写命中的 POST 请求体。`);
         }
-        if (resendActive) {
+        if (active.has('resends')) {
             logInfo(`回放将按 ${requestRules.resends!.length} 条重发规则在命中后延时重发请求。`);
         }
-        if (responseRuleActive) {
+        if (active.has('responseRules')) {
             logInfo(
                 `回放将按 ${requestRules.responseRules!.length} 条响应头规则在满足条件时改写响应头。`
             );
         }
-        if (requestHeaderActive) {
+        if (active.has('requestHeaderRules')) {
             logInfo(
                 `回放将按 ${requestRules.requestHeaderRules!.length} 条请求头规则在满足条件时改写请求头。`
             );
         }
-        if (blockActive) {
+        if (active.has('blocks')) {
             logInfo(`回放将按 ${requestRules.blocks!.length} 条真拦截规则硬阻断命中的请求。`);
         }
-        if (dumpActive) {
+        if (active.has('dumps')) {
             logInfo(
                 `回放将按 ${requestRules.dumps!.length} 条落盘规则把命中请求的完整二进制请求体写成文件(dumps/)。`
             );
         }
-        if (replaceActive) {
+        if (active.has('bodyReplaces')) {
             logInfo(
                 `回放将按 ${requestRules.bodyReplaces!.length} 条替换规则用本地文件整体替换命中请求的请求体。`
             );
         }
-        if (recordActive) {
+        if (active.has('record')) {
             logInfo(
                 `回放将记录请求时间线(只记录不修改),匹配 URL:${requestRules.record?.urlPattern || '全部'}。`
             );
@@ -1443,6 +1407,11 @@ async function buildSessionOptions(): Promise<SessionOptions> {
                     `回放将按 ${requestRules.record.saveBodies.length} 条 saveBodies 规则把命中请求的请求/响应体各落盘成独立文件(dumps/)。`
                 );
             }
+        }
+        if (active.has('jsHooks')) {
+            logInfo(
+                `回放将启用 JS Hook 探针(${requestRules.jsHooks?.rules?.length ?? 0} 条规则),抓取结果落 dumps/。`
+            );
         }
     }
     // 回放行为档:每次回放开始读一次(next-run 生效,与 browser-config 同类),取当前档带给 runner。
