@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { backupBrokenConfig } from '../json-config';
 
 /** 单条业务线(mode):当前平台可执行文件路径 + 可选 UI 文案覆盖 */
 export interface BankIntegrateMode {
@@ -200,8 +201,11 @@ export function loadBankIntegrateConfig(
                 typeof raw.timeoutMs === 'number' && raw.timeoutMs > 0 ? raw.timeoutMs : tpl.timeoutMs,
             modes,
         };
-    } catch {
-        // 坏 JSON 等异常:回退模板默认
+    } catch (err) {
+        // 坏 JSON 等异常:原样留档并报错,再回退模板默认
+        if (fs.existsSync(filePath)) {
+            backupBrokenConfig(filePath, err);
+        }
         return tpl;
     }
 }

@@ -37,7 +37,7 @@ import {
     taskOutDir,
     type WatchTaskConfig,
 } from '../storage/watch-task-store';
-import { saveJsonConfig } from '../core/json-config';
+import { saveJsonConfig, writeFileAtomic } from '../core/json-config';
 import { loadBankIntegrateConfig, type BankIntegrateConfig } from '../core/post-processors/bank-integrate-config';
 import type {
     Macro,
@@ -1244,7 +1244,7 @@ function registerIpc(): void {
         try {
             const raw = fs.readFileSync(picked.filePaths[0], 'utf-8');
             JSON.parse(raw); // 先验证是合法 JSON
-            fs.writeFileSync(hooksPath, raw, 'utf-8'); // 覆盖到 dataRoot;下次加载经 normalize 归一
+            writeFileAtomic(hooksPath, raw); // 覆盖到 dataRoot;下次加载经 normalize 归一
             const cfg = loadHooksConfig(hooksPath);
             logInfo(`hooks.json 已导入:${picked.filePaths[0]}(启用=${cfg.enabled ? '开' : '关'})`);
             return { ok: true, enabled: cfg.enabled };

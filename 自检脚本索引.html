@@ -78,6 +78,7 @@
     <dt><code>verify-bank-config-override.mjs</code><span class="tag">离线</span></dt><dd><code>bank-integrate.json</code> 覆盖工具描述/示例。</dd>
     <dt><code>verify-bank-template.mjs</code></dt><dd><code>bank-integrate.json</code> 按平台预置模板首次拷贝。</dd>
     <dt><code>verify-config-center.mjs</code><span class="tag">离线</span></dt><dd>配置中心 bank 表单读写往返 + 空值归一 + 首次生成。</dd>
+    <dt><code>verify-config-atomic.mjs</code><span class="tag">离线</span></dt><dd>配置防丢数据:原子写与旧写法逐字节一致、不留临时文件 / 写到一半出错原文件不变(并复现旧写法变半截)/ 保存途中强杀子进程 20 次不坏 / 5 个会被写回的配置(监听任务表·回放行为档·事件钩子·浏览器设置·银行整合)手误写坏后原样留档 + 报错一次、随后界面保存仍能从留档找回原内容、重复读取与重启不重复留档。</dd>
     <dt><code>verify-hooks.mjs</code></dt><dd>事件钩子:本机 http 收 webhook / JSON 转义 / 静默 / 穿越拒写。</dd>
 </dl>
 

@@ -14,6 +14,7 @@ import path from 'node:path';
 import type { ExtractConfig } from './macro-types';
 import type { OpenclawConnConfig } from './openclaw-client';
 import type { RuntimeConnConfig } from './runtime-client';
+import { writeFileAtomic } from './json-config';
 import {
     getExecutor,
     type AiBackend,
@@ -397,7 +398,7 @@ export function importAiConfig(srcPath: string): ImportResult {
         if (fs.existsSync(dest)) {
             fs.copyFileSync(dest, `${dest}.bak`);
         }
-        fs.writeFileSync(dest, JSON.stringify(v.config, null, 4), 'utf8');
+        writeFileAtomic(dest, JSON.stringify(v.config, null, 4));
     } catch (err) {
         return { ok: false, error: `写入生效配置失败:${(err as Error).message}` };
     }

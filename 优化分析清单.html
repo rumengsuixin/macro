@@ -90,7 +90,7 @@
 </div>
 
 <div class="item bug">
-    <h3>2. 配置写盘不是原子的，写坏后任务表会整个丢掉<span class="tag">已亲自核实</span></h3>
+    <h3>2. 配置写盘不是原子的，写坏后任务表会整个丢掉<span class="tag">✅ 2026-10-23 已修复,自检 verify-config-atomic</span></h3>
     <p><span class="label">位置</span><code>src/core/json-config.ts:52-54</code>；<code>src/storage/watch-task-store.ts:141-146</code>；<code>src/main/main.ts:859-860</code></p>
     <p><span class="label">现状</span><code>saveJsonConfig</code> 直接覆盖原文件。中途崩溃写坏 → 下次读到坏 JSON 回退空表 → 用户再保存一次，空表覆盖原文件，任务永久丢失。</p>
     <p><span class="label">建议</span>先写临时文件再 rename（<code>resume-store.ts</code> 已有此写法）；读到坏 JSON 时先备份 <code>.bak</code>，且不允许拿兜底空表覆盖原文件。</p>

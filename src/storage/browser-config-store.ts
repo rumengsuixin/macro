@@ -1,5 +1,6 @@
 // 浏览器登录态复用配置存储:以 JSON 文件保存 / 加载 BrowserConfig。
 import fs from 'node:fs';
+import { backupBrokenConfig, writeFileAtomic } from '../core/json-config';
 import type { BrowserConfig, ExternalBrowserConfig } from '../core/macro-types';
 
 /** 返回默认的外部浏览器配置(未启用时也存在,保证 UI 有初值可回填) */
@@ -79,13 +80,14 @@ export function loadBrowserConfig(filePath: string, defaultDir: string): Browser
             useSystemChrome:
                 typeof raw.useSystemChrome === 'boolean' ? raw.useSystemChrome : fallback.useSystemChrome,
         };
-    } catch {
-        // 坏 JSON 等异常:回退默认,不阻断启动
+    } catch (err) {
+        // 坏 JSON 等异常:原样留档并报错,再回退默认,不阻断启动
+        backupBrokenConfig(filePath, err);
         return fallback;
     }
 }
 
-/** 保存浏览器配置(4 空格缩进写回) */
+/** 保存浏览器配置(4 空格缩进,原子写回) */
 export function saveBrowserConfig(filePath: string, config: BrowserConfig): void {
-    fs.writeFileSync(filePath, JSON.stringify(config, null, 4), 'utf-8');
+    writeFileAtomic(filePath, JSON.stringify(config, null, 4));
 }
