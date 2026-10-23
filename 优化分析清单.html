@@ -97,7 +97,7 @@
 </div>
 
 <div class="item bug">
-    <h3>3. row-diff.ts 源码里直接写着控制字符，git 当成二进制<span class="tag">已亲自核实</span></h3>
+    <h3>3. row-diff.ts 源码里直接写着控制字符，git 当成二进制<span class="tag">✅ 2026-10-23 已修复(随机 12000 组新旧 diff 结果一致)</span></h3>
     <p><span class="label">位置</span><code>src/core/row-diff.ts:78、80</code></p>
     <p><span class="label">现状</span>78 行模板串里有原样 NUL（0x00），80 行有原样 SOH（0x01）。git 显示 <code>Bin 0 -&gt; 10608 bytes</code>，diff / blame / grep 全失效，Edit 工具也拒改。</p>
     <p><span class="label">建议</span>改成 <code>\u0000</code> / <code>\u0001</code> 转义，零风险。</p>
