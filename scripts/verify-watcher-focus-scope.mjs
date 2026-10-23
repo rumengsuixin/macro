@@ -148,6 +148,14 @@ await send('Browser.setWindowBounds', {
     windowId: winInfo.windowId,
     bounds: { windowState: 'minimized' },
 }).catch(() => {});
+// 用户窗口同样最小化:焦点模拟若外溢,用户页会从降频跳回满速 —— 只有它先处在降频状态,外溢才看得出来。
+// 若用户页本就满速、有焦点,外溢了也毫无痕迹(实测「故意给用户页也开焦点模拟」照样判通过),
+// 且它的快慢还随桌面前台忽上忽下(实测 21→5 被误判成污染)。
+const userWin = await send('Browser.getWindowForTarget', { targetId: userT.targetId });
+await send('Browser.setWindowBounds', {
+    windowId: userWin.windowId,
+    bounds: { windowState: 'minimized' },
+}).catch(() => {});
 await new Promise((r) => setTimeout(r, 1500));
 
 async function sample(label) {
@@ -183,15 +191,18 @@ const rafRecovered = after.tool.raf > 0;
 // 用户页的底线:发命令前后**状态不变**。
 // 若焦点模拟外溢到用户页,它同样会解除降频(ticks 从个位数跳到满速),这是最灵敏的探针;
 // hasFocus 一并比对,但比的是「有没有变」,而不是它等于什么。
-const userTickDelta = Math.abs(after.user.ticks - before.user.ticks);
+// 只看「变好」这个方向:外溢的样子是确定的 —— 用户页变快、rAF 从暂停变在跑、hasFocus 从 false 变 true。
+// 反方向(变慢、失焦)是桌面把用户窗挪到了后台,与焦点模拟外溢无关(实测 21→5 被误判过),
+// 那属于「有没有遮挡用户窗」的问题,由 verify-watch-multi / verify-passive-watcher 负责。
+const userTickDelta = after.user.ticks - before.user.ticks;
 // rAF 比的是**档位**(暂停 / 在跑),不是精确相等:用户窗口若正是桌面前台,它的 rAF 本来就一直在跑,
 // 两次采样差个一两帧是正常抖动 —— 拿严格相等去卡,会在「用户页压根没被碰」时报成污染(实测 300→301)。
 // 真正的污染长什么样是明确的:从 0(暂停)跳到几百(在跑),那是换档,不是抖动。
 const rafGear = (n) => (n === 0 ? '暂停' : '在跑');
 const userClean =
     userTickDelta <= full * 0.2 && // 允许采样抖动,但不允许「降频→满速」这种量级跳变
-    rafGear(after.user.raf) === rafGear(before.user.raf) &&
-    after.user.focus === before.user.focus;
+    !(rafGear(before.user.raf) === '暂停' && rafGear(after.user.raf) === '在跑') &&
+    !(before.user.focus === false && after.user.focus === true);
 
 console.log('\n────────── 结论 ──────────');
 console.log(
@@ -210,7 +221,7 @@ console.log(
     '  ' + (rafRecovered ? '✔' : '✘') + ' ②b rAF 恢复 —— ' + after.tool.raf + ' 次'
 );
 console.log(
-    '  ' + (userClean ? '✔' : '✘') + ' ③ 用户页未因我们的操作而改变 —— ' +
+    '  ' + (userClean ? '✔' : '✘') + ' ③ 焦点模拟没有外溢到用户页(用户页没变快、没开始渲染、没拿到焦点) —— ' +
         '定时器 ' + before.user.ticks + '→' + after.user.ticks +
         ',rAF ' + before.user.raf + '→' + after.user.raf +
         ',hasFocus ' + before.user.focus + '→' + after.user.focus
