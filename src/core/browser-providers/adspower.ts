@@ -224,6 +224,43 @@ export function discoverApiBaseFromFile(): string {
     return '';
 }
 
+/**
+ * 取出并校验接口密钥(两个 provider 共用)。
+ * HTTP 头只接受可打印 ASCII;密钥里混进中文/全角字符(多半是粘贴串了)会让 fetch 抛
+ * "Cannot convert argument to a ByteString" —— 那个错谁也看不懂,这里提前拦下换成人话。
+ */
+export function readApiKey(cfg: ExternalBrowserConfig): string {
+    const apiKey = (cfg.apiKey || '').trim();
+    if (apiKey && !/^[ -~]*$/.test(apiKey)) {
+        throw new Error('接口密钥含有非法字符(只允许英文、数字与常见符号)。请重新从 AdsPower 客户端复制 API Key。');
+    }
+    return apiKey;
+}
+
+/**
+ * 「接口在远程机 + 调试端点却指向回环」= 接管必然失败(两个 provider 共用):那个 127.0.0.1 指的是
+ * **对方机器**,我们照字面连过去只会连到本机的同号端口(通常空着)→ ECONNREFUSED。Playwright 抛的是
+ * 原始网络错误,看不出根因,故拿到端点后先用它判一下,命中就提前拦下说清楚。
+ */
+export function isRemoteLoopbackWs(apiBase: string, ws: string): boolean {
+    return !isThisMachine(apiBase) && /^wss?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)[:/]/i.test(ws);
+}
+
+/**
+ * isRemoteLoopbackWs 命中时的提示。head = 环境此刻的状态(各 provider 说法不同),
+ * aftermath = 对环境做了什么(自己启动的已自动关闭 / 用户自己开的则没动它)。
+ */
+export function remoteLoopbackMessage(head: string, ws: string, aftermath: string): string {
+    return (
+        `${head},但**无法接管**:` +
+        `它返回的调试端点是 ${ws},其中的 127.0.0.1 指的是那台机器自己,` +
+        '本机连过去只会连到本机的同号端口(空的)。' +
+        '浏览器调试端口只绑对方回环、且每次启动都不同,无法通过配置绕开。' +
+        aftermath +
+        '请把本程序装到 AdsPower 所在的那台机器上运行——详见《外部浏览器接入》文档「局域网远程」一节。'
+    );
+}
+
 /** 归一基址:空则用默认,并去掉末尾斜杠 */
 export function resolveApiBase(raw: string): string {
     const s = (raw || '').trim().replace(/\/+$/, '');
@@ -241,12 +278,7 @@ const adsPowerProvider: BrowserProvider = {
     async start(cfg: ExternalBrowserConfig): Promise<LaunchedBrowser> {
         const apiBase = resolveApiBase(cfg.apiBase);
         const profileId = (cfg.profileId || '').trim();
-        const apiKey = (cfg.apiKey || '').trim();
-        // HTTP 头只接受可打印 ASCII;密钥里混进中文/全角字符(多半是粘贴串了)会让 fetch 抛
-        // "Cannot convert argument to a ByteString" —— 那个错谁也看不懂,这里提前拦下换成人话。
-        if (apiKey && !/^[ -~]*$/.test(apiKey)) {
-            throw new Error('接口密钥含有非法字符(只允许英文、数字与常见符号)。请重新从 AdsPower 客户端复制 API Key。');
-        }
+        const apiKey = readApiKey(cfg);
         if (!profileId) {
             throw new Error('未填写 AdsPower 环境编号(user_id)。请在「回放浏览器来源」里填入要使用的环境编号。');
         }
@@ -266,22 +298,19 @@ const adsPowerProvider: BrowserProvider = {
             );
         }
         logInfo(`AdsPower:环境 ${profileId} 已就绪,CDP=${ws}`);
-        // 「接口在远程机 + 调试端点却指向回环」= 接管必然失败:那个 127.0.0.1 指的是**对方机器**,
-        // 我们照字面连过去只会连到本机的同号端口(通常空着)→ ECONNREFUSED。Playwright 抛的是
-        // 原始网络错误,看不出根因,故在这里提前拦下并说清楚。
+        // 远程接口 + 回环调试端点 = 接管必然失败(见 isRemoteLoopbackWs)。
         // 注意此时环境**已经起来了**:必须先把它关掉再抛错——否则对方机器上会留一个开着的浏览器,
         // 且下次启动同一环境会因「已在运行」而失败(调用方的 finally 拿不到句柄,指望不上)。
-        if (!isThisMachine(apiBase) && /^wss?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)[:/]/i.test(ws)) {
+        if (isRemoteLoopbackWs(apiBase, ws)) {
             await serialize(() =>
                 call(apiBase, `/api/v1/browser/stop?user_id=${encodeURIComponent(profileId)}`, apiKey)
             ).catch(() => undefined);
             throw new Error(
-                `环境 ${profileId} 已在远程机器(${apiBase})上启动,但**无法接管**:` +
-                    `它返回的调试端点是 ${ws},其中的 127.0.0.1 指的是那台机器自己,` +
-                    '本机连过去只会连到本机的同号端口(空的)。' +
-                    '浏览器调试端口只绑对方回环、且每次启动都不同,无法通过配置绕开。' +
-                    '(该环境已自动关闭,未留残留。)' +
-                    '请把本程序装到 AdsPower 所在的那台机器上运行——详见《外部浏览器接入》文档「局域网远程」一节。'
+                remoteLoopbackMessage(
+                    `环境 ${profileId} 已在远程机器(${apiBase})上启动`,
+                    ws,
+                    '(该环境已自动关闭,未留残留。)'
+                )
             );
         }
         return {

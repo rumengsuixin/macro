@@ -14,7 +14,7 @@
 import type { ExternalBrowserConfig } from '../macro-types';
 import type { BrowserProvider, LaunchedBrowser } from './types';
 import { registerBrowserProvider } from './index';
-import { call, serialize, resolveApiBase } from './adspower';
+import { call, serialize, resolveApiBase, readApiKey, isRemoteLoopbackWs, remoteLoopbackMessage } from './adspower';
 import { logInfo } from '../logger';
 
 /** `/browser/local-active` 的返回:本机**正在运行**的环境列表 */
@@ -51,10 +51,7 @@ const adsPowerAttachProvider: BrowserProvider = {
     async start(cfg: ExternalBrowserConfig): Promise<LaunchedBrowser> {
         const apiBase = resolveApiBase(cfg.apiBase);
         const profileId = (cfg.profileId || '').trim();
-        const apiKey = (cfg.apiKey || '').trim();
-        if (apiKey && !/^[ -~]*$/.test(apiKey)) {
-            throw new Error('接口密钥含有非法字符(只允许英文、数字与常见符号)。请重新从 AdsPower 客户端复制 API Key。');
-        }
+        const apiKey = readApiKey(cfg);
 
         let ws: string | undefined;
         let usedId = profileId;
@@ -104,6 +101,17 @@ const adsPowerAttachProvider: BrowserProvider = {
         if (!ws) {
             throw new Error(
                 `AdsPower 环境 ${usedId} 正在运行,但未返回 CDP 调试地址(ws.puppeteer 为空),无法接管。`
+            );
+        }
+        // 远程接口 + 回环调试端点 = 接管必然失败,提前拦下说清楚(否则只剩一个看不懂的 ECONNREFUSED)。
+        // 与 adspower 不同:环境是用户自己开的、正在用,这里**绝不关它**。
+        if (isRemoteLoopbackWs(apiBase, ws)) {
+            throw new Error(
+                remoteLoopbackMessage(
+                    `环境 ${usedId} 正在远程机器(${apiBase})上运行`,
+                    ws,
+                    '(该环境是你自己打开的,这里没有对它做任何关闭操作。)'
+                )
             );
         }
         logInfo(`AdsPower(接管):将接管已打开的环境 ${usedId},CDP=${ws}`);
