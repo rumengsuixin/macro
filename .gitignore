@@ -33,3 +33,6 @@ build/ms-playwright/
 *.log
 .DS_Store
 Thumbs.db
+
+# 自检输出(npm test)
+test-results/

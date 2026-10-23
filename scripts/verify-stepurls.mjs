@@ -23,5 +23,6 @@ const u = result.stepUrls || [];
 const okClickSrc = /quotes\.toscrape\.com\/?$/.test(u[1] || '');
 const okWaitSrc = /\/author\//.test(u[2] || '');
 console.log('第2步click来源=首页?', okClickSrc, '| 第3步wait来源=详情页?', okWaitSrc);
-console.log(okClickSrc && okWaitSrc ? '✅ 回填数据正确捕获了链接跳转后的新页面 URL' : '❌ 未按预期捕获');
-process.exit(0);
+const passed = result.ok === true && okClickSrc && okWaitSrc;
+console.log(passed ? '✅ 回填数据正确捕获了链接跳转后的新页面 URL' : '❌ 未按预期捕获');
+process.exit(passed ? 0 : 1);

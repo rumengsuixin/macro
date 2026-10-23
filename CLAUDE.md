@@ -63,7 +63,7 @@
 - `npm run dev` / `npm start` — 启动桌面程序(`scripts/start.mjs` 自动剥离 `ELECTRON_RUN_AS_NODE`)
 - `npm run dist` / `dist:mac` — 打 Win / Mac 安装包
 - `node scripts/watch-demo-server.mjs` — 旁路监听陪练页 `http://127.0.0.1:8891/`(数据会变的假订单页)
-- 自检:`node scripts/verify-*.mjs`,多数需先 build、E2E 需 `MACRO_HEADLESS=1`;逐个说明见 `自检脚本索引.html`
+- 自检:`npm test`(build + 本机不联网能跑的全部)/ `npm run test:unit`(纯逻辑);分组登记在 `scripts/run-tests.mjs`,逐个说明见 `自检脚本索引.html`
 
 ## 对接要点(稳定事实)
 

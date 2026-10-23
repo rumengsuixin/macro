@@ -11,7 +11,9 @@
         "pack:browser": "node scripts/copy-playwright-browser.mjs",
         "dist": "npm run build && npm run pack:browser && electron-builder --win nsis --publish never",
         "dist:mac": "npm run build && npm run pack:browser && electron-builder --mac --publish never",
-        "postinstall": "playwright install chromium"
+        "postinstall": "playwright install chromium",
+        "test": "node scripts/run-tests.mjs",
+        "test:unit": "node scripts/run-tests.mjs unit"
     },
     "keywords": [
         "electron",

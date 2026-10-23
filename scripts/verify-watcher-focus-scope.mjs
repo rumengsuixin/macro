@@ -241,4 +241,6 @@ try {
     /* ignore */
 }
 server.close();
-setTimeout(() => process.exit(0), 500);
+// 「前提不成立」(本就没被降频)不算失败;两种 ✘ 结论才算——监听设计依赖这条成立
+const broken = wasThrottled && !(recovered && userClean);
+setTimeout(() => process.exit(broken ? 1 : 0), 500);
