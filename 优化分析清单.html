@@ -276,7 +276,7 @@
 </div>
 
 <div class="item">
-    <h3>24. 没有统一测试入口，CI 不跑自检<span class="tag">🔄 2026-10-23 已加 npm test;CI 尚未接入</span></h3>
+    <h3>24. 没有统一测试入口，CI 不跑自检<span class="tag">✅ 2026-10-23 已加 npm test;CI 不接入(用户决定)</span></h3>
     <p><span class="label">位置</span><code>package.json:7-14</code> 无 <code>test</code>；<code>build-win.yml</code> / <code>build-mac.yml</code> 只装依赖与打包</p>
     <p><span class="label">建议</span>加 <code>npm test</code>：先 build，再按「离线 / 需网络 / 需真机」分组跑；CI 至少跑离线组。</p>
 </div>
