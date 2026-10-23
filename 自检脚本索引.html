@@ -39,7 +39,7 @@
 <p class="lead">二爪鱼 <code>scripts/verify-*.mjs</code> 等自检脚本各测什么、需要什么前置。脚本名大多自解释,这里只补「测住了哪些容易回归的点」。</p>
 
 <div class="note">
-    <strong>一条命令跑完</strong>:<code>npm test</code>(先 build,再顺序跑 unit + e2e + chrome 三组,即本机不联网能跑的全部,汇总通过/失败/耗时,完整输出在 <code>test-results/</code>)· <code>npm run test:unit</code>(只跑纯逻辑组,约 1 分钟)· <code>node scripts/run-tests.mjs net</code>(要联网的)· <code>--filter 关键字</code> 只跑名字含它的 · <code>--list</code> 看分组。每个自检归哪组只登记在 <code>scripts/run-tests.mjs</code> 一处;新加自检忘了登记,运行时会提醒。manual(要真实 AdsPower / Electron / AI 网关 / 银行 exe)与 experiment(早期实验)两组不自动跑。<br>
+    <strong>一条命令跑完</strong>:<code>npm test</code>(先 build,再顺序跑 unit + e2e + chrome 三组,即本机不联网能跑的全部,汇总通过/失败/耗时,完整输出在 <code>test-results/</code>)· <code>npm run test:unit</code>(只跑纯逻辑组,约 1 分钟)· <code>node scripts/run-tests.mjs net</code>(要联网的)· <code>--filter 关键字</code> 只跑名字含它的 · <code>--list</code> 看分组。每个自检归哪组只登记在 <code>scripts/run-tests.mjs</code> 一处;新加自检忘了登记,运行时会提醒。manual(要真实 AdsPower / AI 网关 / 银行 exe)与 experiment(早期实验)两组不自动跑。<br>
     <strong>前置(统一说明一次)</strong>:多数自检需先 <code>npm run build</code>;E2E 需 <code>MACRO_HEADLESS=1</code>;本机缺 headless_shell 时前置 <code>PLAYWRIGHT_BROWSERS_PATH=&lt;repo&gt;/build/ms-playwright</code> 走捆绑 Chromium。<br>
     <strong>环境变量</strong>:<code>MACRO_HEADLESS=1</code>(无头)· <code>MACRO_TIMEOUT=60000</code>(回放全局超时,慢站调大)· 环境若已设 <code>ELECTRON_RUN_AS_NODE=1</code> 务必用 <code>npm start</code> 而非 <code>electron .</code>。
 </div>
@@ -146,7 +146,6 @@
 
 <h2>录制端 CDP E2E</h2>
 <dl>
-    <dt><code>verify-request-intercept</code> / <code>verify-timeline-record</code><span class="tag">需以应用方式启 Electron</span></dt><dd>录制端拦截器与时间线。</dd>
 </dl>
 
 <h2>AI 自检</h2>

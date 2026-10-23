@@ -1,8 +1,7 @@
-// 请求改写纯逻辑(零 IO / 零 Electron 依赖):供录制端(CDP Fetch)与回放端(Playwright route)共用。
+// 请求改写纯逻辑(零 IO / 零 Electron 依赖),供回放端(Playwright route + CDP)使用。
 //
-// 从原录制端 request-interceptor.ts 抽出——两端用同一套 glob 匹配与 body 改写函数,
-// 保证「录的什么、放的什么」逐字一致(尤其 CDP glob 方言:回放端也用 globToRegExp 判断,
-// 不走 Playwright 自带的 route glob,避免命中集漂移)。
+// 网址匹配一律走这里的 globToRegExp(CDP glob 方言),不用 Playwright 自带的 route glob,避免命中集漂移。
+// (录制端拦截器已于 2026-10-23 删除;它与回放端曾共用这套函数,历史见 git。)
 import type {
     RequestRule,
     ResponseHeaderRule,
@@ -79,7 +78,7 @@ export function matchRule<T extends { urlPattern: string }>(rules: T[], url: str
  * - query:URL query 参数全等(queryAllEqual);
  * - body:请求体子串 + 点路径(bodyConditionsMet,与响应触发同款);
  * - when:通用布尔表达式,读请求侧上下文;**失败即安全**(解析/求值出错或结果为假 → 不命中,即不拦、放行)。
- * 纯逻辑、零 IO,录制端不接 blocks,仅回放端调用(headers/bodyText 由 route handler 同步取得)。
+ * 纯逻辑、零 IO,回放端调用(headers/bodyText 由 route handler 同步取得)。
  */
 export function blockRuleMatches(
     rule: BlockRule,
@@ -155,7 +154,7 @@ export function matchBlockRule(
 
 /**
  * 支路级分闸判定:sections[name] 缺省 / 缺键视为启用,只有显式 false 才关闭。
- * 与顶层 enabled 是 AND(此函数只判分闸,总闸由调用方另行 && enabled)。录制端 + 回放端共用。
+ * 与顶层 enabled 是 AND(此函数只判分闸,总闸由调用方另行 && enabled)。
  */
 export function sectionEnabled(
     cfg: { sections?: RequestSectionToggles },
@@ -469,7 +468,7 @@ export function queryAllEqual(url: string, expected?: Record<string, string>): b
     return true;
 }
 
-// ── 「响应头条件改写」支路的共享纯逻辑(录制端 CDP 与回放端 Playwright 共用) ──
+// ── 「响应头条件改写」支路的共享纯逻辑 ──
 
 /**
  * 判断一组响应头是否**全部相等**(AND,头名大小写不敏感、值精确相等);expected 缺省 → 恒真。
@@ -1083,39 +1082,7 @@ export function rewriteRequestHeaderRecord(
     return out;
 }
 
-/**
- * 录制端(CDP)用:入参是 CDP 的 HeaderEntry[](name/value,允许重复名如多个 set-cookie)。
- * 逻辑同 rewriteResponseHeaderRecord,但保留**数组形态**——仅删除/覆盖 remove/set 名单内的头,
- * 名单外的头(含合法重复头)原样保留。返回新数组;无动作/条件不满足 → 返回 null。
- */
-export function rewriteResponseHeaderEntries(
-    entries: Array<{ name: string; value: string }>,
-    rule: ResponseHeaderRule
-): Array<{ name: string; value: string }> | null {
-    const setEntries = rule.setHeaders ? Object.entries(rule.setHeaders) : [];
-    const removeNames = rule.removeHeaders ?? [];
-    if (setEntries.length === 0 && removeNames.length === 0) {
-        return null;
-    }
-    // 由 entries 拼一个 Record 判条件(重复名时后者覆盖,判条件足够)
-    const asRecord: Record<string, string> = {};
-    for (const e of entries || []) {
-        asRecord[e.name] = e.value;
-    }
-    if (!responseConditionMet(asRecord, rule)) {
-        return null;
-    }
-    const dropLower = new Set(
-        [...removeNames, ...setEntries.map(([k]) => k)].map((n) => n.toLowerCase())
-    );
-    const out = (entries || []).filter((e) => !dropLower.has(e.name.toLowerCase()));
-    for (const [k, v] of setEntries) {
-        out.push({ name: k, value: String(v) });
-    }
-    return out;
-}
-
-// ── 「重发型」拦截支路的共享纯逻辑(录制端 CDP 与回放端 Playwright 共用) ──
+// ── 「重发型」拦截支路的共享纯逻辑 ──
 
 /**
  * 重发请求的标记头名:带此头即为本工具主动发出的重发请求。

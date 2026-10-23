@@ -185,7 +185,7 @@
 <h2>三、无用代码</h2>
 
 <div class="item">
-    <h3>14. request-interceptor.ts 整个 671 行无产品代码引用</h3>
+    <h3>14. request-interceptor.ts 整个 671 行无产品代码引用<span class="tag">✅ 2026-10-23 已删除(用户确认不恢复录制端拦截)</span></h3>
     <p><span class="label">位置</span><code>src/main/request-interceptor.ts</code>；仅 <code>scripts/_intercept-e2e.cjs:11</code>、<code>_timeline-record-e2e.cjs:13</code> 引用，<code>verify-request-rewrite.mjs:11</code> 只借它转出的 3 个纯函数；<code>main.ts:25、255-257</code> 注释已写明不接线</p>
     <p><span class="label">建议</span>删除，连带删两个 cjs、<code>verify-request-intercept.mjs</code>、<code>verify-timeline-record.mjs</code>，以及只剩它用的 <code>request-rewrite.ts:1041 rewriteResponseHeaderEntries</code>；<code>verify-request-rewrite.mjs</code> 改从 <code>dist/core/request-rewrite.js</code> 引入。<strong>前提：确认以后不恢复录制端拦截。</strong></p>
 </div>

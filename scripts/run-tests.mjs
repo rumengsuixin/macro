@@ -12,7 +12,7 @@
 //   e2e        开 Playwright 自带的无头 Chromium + 本机测试页,不联网
 //   chrome     要用本机安装的 Chrome(旁路监听那批,路径写死 Windows),不联网
 //   net        要访问真实网站(toscrape 演示站)
-//   manual     要真实外部软件或窗口(AdsPower 环境 / Electron / AI 网关 / 银行 exe),不自动跑
+//   manual     要真实外部软件(AdsPower 环境 / AI 网关 / 银行 exe),不自动跑
 //   experiment 早期可行性实验,不测产品代码,不自动跑
 //
 // 逐个顺序跑、不并发:部分自检用了固定端口,并发会互相抢。
@@ -108,8 +108,6 @@ const GROUPS = {
         'verify-adspower-attach', // 需先在 AdsPower 里手动打开一个环境
         'verify-watch-live', // 需真实 AdsPower 环境 + 陪练页
         'verify-bank-integrate', // 需本机 xlsxIntgration 打包好的 exe 与样本
-        'verify-request-intercept', // 需以应用方式启动 Electron
-        'verify-timeline-record', // 需以应用方式启动 Electron
         'test-ai', // 需 AI 网关在跑
         'test-selector-fix', // 需 AI 网关在跑
     ],

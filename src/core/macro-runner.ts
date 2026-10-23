@@ -932,7 +932,7 @@ export class MacroRunner {
      * 与 route.continue({postData}) 的改写解耦——这正是「支路互不影响」的正确表现。
      */
     private async setupRequestHandling(context: BrowserContext): Promise<void> {
-        // ① 改写 route handler:只建一次,读实时 this.rewriteRules;与录制端(CDP)共用
+        // ① 改写 route handler:只建一次,读实时 this.rewriteRules
         // core/request-rewrite 的 matchRule/decideBodyType/rewritePostBody,用全量 route + 内部
         // globToRegExp 匹配(不把 urlPattern 交给 Playwright,避免 glob 方言漂移)。每条必 continue。
         this.rewriteHandler = async (route: Route, request: Request): Promise<void> => {

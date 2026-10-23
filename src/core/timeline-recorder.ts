@@ -1,7 +1,7 @@
-// 请求时间线记录器(纯 fs / 零 Electron / 零 Playwright 依赖):供录制端(CDP Network)与
-// 回放端(Playwright context.on)共用同一套 JSONL 写入与 entry 形状,保证两端记录格式逐字一致。
+// 请求时间线记录器(纯 fs / 零 Electron / 零 Playwright 依赖):回放端(per-page CDP Network)的 JSONL 写入与 entry 形状。
+// (录制端曾共用本模块,录制端拦截器已于 2026-10-23 删除。)
 //
-// 与 request-rewrite.ts 同为「两端共享的纯逻辑」模块。这是「只记录不修改」支路的落盘层:
+// 与 request-rewrite.ts 同为纯逻辑模块。这是「只记录不修改」支路的落盘层:
 // 每个请求写两行——请求到达时落 kind:'request'、完成时落 kind:'response',同 id 关联,
 // 事后按 id join 即得「请求+响应」完整交换。
 //
@@ -23,8 +23,8 @@ export interface TimelineEntry {
     phase: TimelinePhase;
     /** 请求行 or 响应行 */
     kind: TimelineKind;
-    /** 请求↔响应关联 id;两端均为 CDP requestId(录制端 = CDP Network requestId;回放端 = 同一 per-page
-     *  CDP session 的 Network requestId,== saveBodies 的 Fetch networkId,故与 rec-index 精确 join) */
+    /** 请求↔响应关联 id:per-page CDP session 的 Network requestId,== saveBodies 的 Fetch networkId,
+     *  故与 rec-index 精确 join */
     id: string;
     method: string;
     url: string;
@@ -121,7 +121,7 @@ export class TimelineRecorder {
         }
     }
 
-    /** 更新 urlPattern(录制端热更新改 pattern 时不换文件) */
+    /** 更新 urlPattern(热更新改 pattern 时不换文件) */
     setPattern(urlPattern?: string): void {
         this.urlRe = compilePattern(urlPattern);
     }

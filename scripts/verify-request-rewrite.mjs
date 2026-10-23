@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { globToRegExp, decideBodyType, rewritePostBody } = require('../dist/main/request-interceptor.js');
+const { globToRegExp, decideBodyType, rewritePostBody } = require('../dist/core/request-rewrite.js');
 
 let failed = 0;
 function assert(cond, msg) {
@@ -338,7 +338,6 @@ console.log('11) rewritePostBody —— jsonPathAppend 嵌套追加(json body,�
 
 console.log('12) renderResendActions —— 嵌套追加里的 {{占位符}} 被渲染');
 {
-    // renderResendActions 未经 request-interceptor 再导出壳暴露,直接从 core 取
     const { renderResendActions } = require('../dist/core/request-rewrite.js');
     const rr = {
         urlPattern: '*',

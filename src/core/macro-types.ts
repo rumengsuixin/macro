@@ -730,8 +730,7 @@ export interface ResendRule {
  * (响应头 / 状态码 / 响应体),或直接 mock 一个假响应。与改写 rules[]、重发 resends[] 物理分开存
  * responseRules[](matchRule「首个命中即返回」,混数组会互抢首命中)。受 RequestRulesConfig.enabled
  * 总开关统管(enabled=true 且有 responseRules 才生效)。
- * 与请求侧改写机制不同:必须在**响应返回后**介入——录制端走 CDP Fetch 响应阶段(continueResponse)、
- * 回放端走 Playwright route.fetch()+route.fulfill()。
+ * 与请求侧改写机制不同:必须在**响应返回后**介入——走 Playwright route.fetch()+route.fulfill()。
  *
  * 动作分两类,同一条规则可组合(mock 除外):
  * - **改真实响应**(缺省):先 route.fetch 拿到真实响应,再按 setHeaders/removeHeaders/setStatus/setBody
@@ -978,7 +977,7 @@ export interface RequestSectionToggles {
     captures?: boolean;
 }
 
-/** 录制端请求改写配置(存于 request-rules.json;默认 enabled=false 不干预) */
+/** 请求拦截规则配置(存于 request-rules.json,仅回放端生效;默认 enabled=false 不干预) */
 export interface RequestRulesConfig {
     /** 总开关:false 时完全不拦截(改写) */
     enabled: boolean;
@@ -1139,7 +1138,7 @@ export interface SessionOptions {
      * 持久化目录、cookie/localStorage 注入一律不走——那些都是「自启」路径专属,对外部环境有害无益。
      */
     externalBrowser?: ExternalBrowserConfig;
-    /** 有值且 enabled → 回放时按规则拦截改写命中的 POST body(与录制端共用同一份规则/函数) */
+    /** 有值且 enabled → 回放时按规则拦截改写命中的 POST body */
     requestRules?: RequestRulesConfig;
     /** 当前生效的回放行为档(超时/重试/延时/出错策略/翻页节奏);缺省则全部走历史写死值 */
     replayProfile?: ReplayProfile;

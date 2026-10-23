@@ -22,8 +22,7 @@ import { loadReplayProfile, resolveActiveProfile, setActiveProfile } from '../st
 import { loadHooksConfig, setHooksEnabled } from '../core/hooks-config';
 import { dispatchHooks } from '../core/hooks-dispatcher';
 import type { HooksConfig } from '../core/macro-types';
-// 注:RequestInterceptor(录制端 CDP 拦截器)已不再由主进程接线——拦截模块仅在回放阶段生效(见 did-attach-webview)。
-// 类文件仍保留(供自检脚本 verify-request-intercept / verify-timeline-record 直接实例化)。
+// 注:请求拦截只在回放阶段生效;录制端 CDP 拦截器(request-interceptor.ts)已于 2026-10-23 删除,历史见 git。
 import { generateExtract, fixSelector, listProfiles, loadAiConfig, getConfigPath, importAiConfig, type GenerateInput, type FixSelectorInput } from '../core/ai-extract';
 import { runPostProcessors, listPostProcessors } from '../core/post-processors';
 import { applyBankConfigToManifests } from '../core/post-processors/bank-integrate';
@@ -99,7 +98,7 @@ const configDir = path.join(dataRoot, 'config');
 const browserConfigPath = path.join(configDir, 'browser-config.json');
 const defaultProfileDir = path.join(dataRoot, 'browser-profile');
 
-// 录制端请求改写规则:文件路径(默认 enabled=false,不干预录制)
+// 请求拦截规则:文件路径(仅回放端生效;默认 enabled=false 不干预)
 const requestRulesPath = path.join(configDir, 'request-rules.json');
 
 // 回放行为档:文件路径(首次生成含 default/slow-site/anti-bot 三档;default=现状写死值)
@@ -536,7 +535,7 @@ function registerIpc(): void {
         listeners.push(() => ipcMain.removeListener('stop-macro', stopListener));
 
         // 运行期热更新:盯 request-rules.json,改动即把最新规则(改写 + 记录)推给正在跑的 runner,
-        // 让回放中途也能开关拦截/记录(复刻录制端 RequestInterceptor 的 fs.watchFile 热更新)。
+        // 让回放中途也能开关拦截/记录(fs.watchFile 热更新)。
         const rulesWatcher = (): void => runner.updateRequestRules(loadRequestRules(requestRulesPath));
         try {
             fs.watchFile(requestRulesPath, { interval: 1000 }, rulesWatcher);
@@ -1360,10 +1359,7 @@ async function buildSessionOptions(): Promise<SessionOptions> {
             }
         }
     }
-    // 回放端请求改写 + 只记录不修改支路:复用录制端同一份 request-rules.json(与录制端共用),
-    // 每次回放开始都重新读取,天然取到最新规则(无需运行中热更新)。
-    // 门槛放宽:改写(enabled+规则)或记录(record.enabled)任一开启,都把 config 带给 runner——
-    // record-only(改写 enabled:false)也要能记录。两支路在 runner 内各自独立判断,互不启停。
+    // 请求拦截规则:每次回放开始重新读取 request-rules.json(运行中另有 fs.watchFile 热更新)。
     const requestRules = loadRequestRules(requestRulesPath);
     // 哪些支路生效由 activeReplaySections 统一判定(含 record / jsHooks 这两个不看总闸的支路)。
     const active = activeReplaySections(requestRules);

@@ -435,7 +435,7 @@
 
         <div class="note info">
             <span class="nt">生效阶段(重要)</span>
-            所有改写/拦截类支路(<code class="inline">rules</code> / <code class="inline">resends</code> / <code class="inline">responseRules</code> / <code class="inline">requestHeaderRules</code> / <code class="inline">blocks</code> / <code class="inline">dumps</code> / <code class="inline">bodyReplaces</code>)现在<b>只在回放阶段生效</b>——录制时不拦截、不改写、不落盘,抓真实未改动流量。唯有 <code class="inline">record</code> 只记录支路在<b>录制端 + 回放端两端</b>都可用。
+            所有改写/拦截类支路(<code class="inline">rules</code> / <code class="inline">resends</code> / <code class="inline">responseRules</code> / <code class="inline">requestHeaderRules</code> / <code class="inline">blocks</code> / <code class="inline">dumps</code> / <code class="inline">bodyReplaces</code>)现在<b>只在回放阶段生效</b>——录制时不拦截、不改写、不落盘、也不记时间线,抓真实未改动流量。<code class="inline">record</code> 只记录支路同样<b>只在回放端</b>生效。
         </div>
 
         <div class="card">
@@ -908,7 +908,7 @@
         <!-- ============ 9. record ============ -->
         <h2 id="record"><span class="num">9</span><span class="key">record</span>&nbsp;只记录不修改</h2>
         <p class="section-hint">拦截所有请求(不限 method)+ 响应,写入 <code class="inline">timelines/timeline-*.jsonl</code> 供事后分析。<b>不改写任何请求。</b></p>
-        <div class="tag-row"><span class="badge both">录制端 + 回放端</span><span class="badge toggle">独立开关,与 enabled 无关</span></div>
+        <div class="tag-row"><span class="badge replay">仅回放端</span><span class="badge toggle">独立开关,与 enabled 无关</span></div>
         <div class="card">
             <table>
                 <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>作用</th><th>限制 / 备注</th></tr></thead>
@@ -1028,7 +1028,7 @@
                     <li>该支路在 <code class="inline">sections</code> 里是否被显式设成了 <code class="inline">false</code>?(缺键=启用;显式 false 会单独关掉该支路)</li>
                     <li><code class="inline">urlPattern</code> 前后是否各加了 <code class="inline">*</code>?(对完整 URL 匹配)</li>
                     <li>数组值是不是写成了字符串 <code class="inline">"['x']"</code>?应写真数组 <code class="inline">["x"]</code>。</li>
-                    <li>是否在<b>录制阶段</b>期待改写生效?现只在<b>回放阶段</b>生效(record 除外)。</li>
+                    <li>是否在<b>录制阶段</b>期待改写生效?全部支路(含 record)都只在<b>回放阶段</b>生效。</li>
                     <li>bodyReplaces 缺 <code class="inline">replaceWithFile</code> / responseTrigger 缺 <code class="inline">triggerUrl</code> → 整条被静默丢弃。</li>
                     <li>JSON 是否合法?坏 JSON 会让整份配置回退为空。</li>
                 </ul>
