@@ -47,7 +47,7 @@
 <h2>提取 / 翻页 / 回放核心</h2>
 <dl>
     <dt><code>verify-core.mjs</code></dt><dd>跑 demo 宏并导出 Excel。</dd>
-    <dt><code>verify-batch-extract.mjs</code><span class="tag">离线</span></dt><dd>列表整批取值与修改前逐格取值逐格对比(修改前算法原样写在脚本里当参照):27 种字段混用(空白/隐藏/超长文本/缺格/一格多匹配/各字段类型/整行/Shadow DOM/:text-is·:has-text·xpath=·&gt;&gt; 等特有写法)· SVG 取文字报同样的错 · 追加式加载更多第二批补问不错位 · list-detail 一项一行与 1:N 展开 · 100×10 提速。专用测试页 <code>scripts/extract-test-server.mjs</code>(可单独启动 <code>http://127.0.0.1:8893/list</code>)。</dd>
+    <dt><code>verify-batch-extract.mjs</code><span class="tag">离线</span></dt><dd>列表整批取值与修改前逐格取值逐格对比(修改前算法原样写在脚本里当参照):27 种字段混用(空白/隐藏/超长文本/缺格/一格多匹配/各字段类型/整行/Shadow DOM/:text-is·:has-text·xpath=·&gt;&gt; 等特有写法)· SVG 取文字报同样的错 · 追加式加载更多第二批补问不错位 · list-detail 一项一行与 1:N 展开 · 100×10 提速。专用测试页 <code>scripts/extract-test-server.mjs</code>(可单独启动 <code>http://127.0.0.1:8893/list</code>,<code>?n=200</code> 指定行数)。在应用里手工对比新旧版:<code>examples/提取测试/</code> 三个宏(列表 200 行 / 加载更多 / 详情 1:N,跑完自动导出到 <code>exports/</code>)+ <code>node scripts/compare-excel.mjs --latest &lt;宏名&gt;</code> 逐格比最新两份导出。</dd>
     <dt><code>verify-detail-list.mjs</code><span class="tag">离线</span></dt><dd>list-detail 详情页 1:N 展开:多行展开 / 父字段逐行重复 / 0 命中保一行 / 不设该字段向后兼容。</dd>
     <dt><code>verify-resume.mjs</code><span class="tag">本机 http</span></dt><dd>list-detail 补抓:首跑部分失败→二跑只补失败项且已成功项 hits 不增(真没重访);1:N 行数由快照定、列表字段取新值、详情字段用旧值;<code>default</code> 不误判成 ok;0 命中=empty 会重试;签名精度(详情侧变更作废并轮转 <code>.bak</code>,列表侧与 label·order·hidden 变更仍复用);坏行容忍;增量落盘(取消后前 N 项已在盘上);全量跑不翻倍;不传第 5 参零文件产生。</dd>
     <dt><code>verify-pagination.mjs</code><span class="tag">需网络</span></dt><dd>翻页 3 页 30 行。</dd>

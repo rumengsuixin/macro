@@ -3,7 +3,7 @@
 //   相对链接 / 图片 / 自定义属性 / HTML 字段 / Shadow DOM 组件内元素 / Playwright 特有写法要找的标签值 /
 //   SVG(取文字会报错)/ 详情页子列表(0 条、多条)。
 //
-// 单独启动:node scripts/extract-test-server.mjs  → http://127.0.0.1:8893/list
+// 单独启动:node scripts/extract-test-server.mjs  → http://127.0.0.1:8893/list(?n=200 可指定行数)
 // 被自检引用:import { startExtractTestServer } from './extract-test-server.mjs'(端口 0 = 随机)
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,8 @@ function rowHtml(i) {
 </tr>`;
 }
 
-const listPage = `<!doctype html><meta charset="utf-8"><title>提取测试 · 列表</title>
+/** 列表页;n = 行数(缺省 ROWS)。宏的手工对比可用 /list?n=200 拉大行数,让新旧版速度差肉眼可见 */
+const listPageOf = (n) => `<!doctype html><meta charset="utf-8"><title>提取测试 · 列表</title>
 <script>
 customElements.define('x-card', class extends HTMLElement {
   connectedCallback() {
@@ -42,7 +43,8 @@ customElements.define('x-card', class extends HTMLElement {
   }
 });
 </script>
-<table id="t">${Array.from({ length: ROWS }, (_, i) => rowHtml(i)).join('')}</table>`;
+<table id="t">${Array.from({ length: n }, (_, i) => rowHtml(i)).join('')}</table>`;
+const listPage = listPageOf(ROWS);
 
 // 追加式「加载更多」:先显示前一半,点 #more 把后一半追加到表尾(旧行留在原处)
 const HALF = ROWS / 2;
@@ -70,7 +72,8 @@ export async function startExtractTestServer(port = 0) {
             res.end(body);
         };
         if (u.pathname === '/list') {
-            return send(listPage);
+            const n = Number(u.searchParams.get('n'));
+            return send(Number.isInteger(n) && n > 0 ? listPageOf(n) : listPage);
         }
         if (u.pathname === '/more') {
             return send(morePage);

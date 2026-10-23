@@ -1,0 +1,50 @@
+{
+    "name": "提取测试-列表",
+    "version": 1,
+    "steps": [
+        {
+            "type": "goto",
+            "url": "http://127.0.0.1:8893/list?n=200"
+        },
+        {
+            "type": "waitForSelector",
+            "selector": "tr.row",
+            "timeout": 15000
+        }
+    ],
+    "extract": {
+        "mode": "list",
+        "listSelector": "tr.row",
+        "fields": [
+            { "name": "序号", "selector": "", "type": "attr", "attr": "data-i" },
+            { "name": "名称", "selector": "td.name", "type": "text" },
+            { "name": "副标题", "selector": "span.sub", "type": "text" },
+            {
+                "name": "金额",
+                "selector": "td.amount",
+                "type": "text",
+                "transform": [{ "op": "stripThousands" }, { "op": "number", "decimals": 1 }]
+            },
+            { "name": "链接", "selector": "td.link a", "type": "href", "default": "无链接" },
+            { "name": "图片", "selector": "img.pic", "type": "src", "default": "无图" },
+            { "name": "状态", "selector": "span.st", "type": "attr", "attr": "data-state" },
+            { "name": "HTML", "selector": "td.htmlcell", "type": "html" },
+            { "name": "可见文字", "selector": "td.vis", "type": "text" },
+            { "name": "组件内文字", "selector": ".inshadow", "type": "text" },
+            {
+                "name": "单号(text-is)",
+                "selector": "td.labels div:has(strong.lbl:text-is(\"Sipariş No\")) span.val",
+                "type": "text"
+            },
+            { "name": "金额标签(has-text)", "selector": "td.labels div:has-text(\"Tutar\") span.val", "type": "text" },
+            { "name": "金额(xpath)", "selector": "xpath=.//td[@class=\"amount\"]", "type": "text" },
+            { "name": "不存在的格子", "selector": ".does-not-exist", "type": "text", "default": "N/A" }
+        ]
+    },
+    "postProcess": [
+        {
+            "type": "export-rows-excel",
+            "options": { "fileName": "{macro}_{date}_{time}" }
+        }
+    ]
+}

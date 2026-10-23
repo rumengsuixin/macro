@@ -1,0 +1,44 @@
+{
+    "name": "提取测试-加载更多",
+    "version": 1,
+    "steps": [
+        {
+            "type": "goto",
+            "url": "http://127.0.0.1:8893/more"
+        },
+        {
+            "type": "waitForSelector",
+            "selector": "tr.row",
+            "timeout": 15000
+        },
+        {
+            "type": "click",
+            "selector": "#more",
+            "pagination": true,
+            "pageCount": 2,
+            "paginationAppend": true
+        }
+    ],
+    "extract": {
+        "mode": "list",
+        "listSelector": "tr.row",
+        "fields": [
+            { "name": "序号", "selector": "", "type": "attr", "attr": "data-i" },
+            { "name": "名称", "selector": "td.name", "type": "text" },
+            { "name": "链接", "selector": "td.link a", "type": "href", "default": "无链接" },
+            { "name": "组件内文字", "selector": ".inshadow", "type": "text" },
+            {
+                "name": "单号(text-is)",
+                "selector": "td.labels div:has(strong.lbl:text-is(\"Sipariş No\")) span.val",
+                "type": "text"
+            },
+            { "name": "金额(xpath)", "selector": "xpath=.//td[@class=\"amount\"]", "type": "text" }
+        ]
+    },
+    "postProcess": [
+        {
+            "type": "export-rows-excel",
+            "options": { "fileName": "{macro}_{date}_{time}" }
+        }
+    ]
+}

@@ -1,0 +1,46 @@
+{
+    "name": "提取测试-详情",
+    "version": 1,
+    "steps": [
+        {
+            "type": "goto",
+            "url": "http://127.0.0.1:8893/list"
+        },
+        {
+            "type": "waitForSelector",
+            "selector": "tr.row",
+            "timeout": 15000
+        }
+    ],
+    "extract": {
+        "mode": "list-detail",
+        "listSelector": "tr.row",
+        "detailLinkField": "链接",
+        "detailListSelector": "li.line",
+        "fields": [
+            { "name": "名称", "selector": "td.name", "type": "text" },
+            { "name": "链接", "selector": "td.link a", "type": "href" },
+            {
+                "name": "单号(text-is)",
+                "selector": "td.labels div:has(strong.lbl:text-is(\"Sipariş No\")) span.val",
+                "type": "text"
+            },
+            { "name": "组件内文字", "selector": ".inshadow", "type": "text" }
+        ],
+        "detailFields": [
+            { "name": "商品", "selector": "span.ln", "type": "text" },
+            { "name": "价格", "selector": "em.pr", "type": "text", "transform": [{ "op": "number", "decimals": 2 }] },
+            {
+                "name": "代码(text-is)",
+                "selector": "div:has(strong.lbl:text-is(\"Kod\")) span.val",
+                "type": "text"
+            }
+        ]
+    },
+    "postProcess": [
+        {
+            "type": "export-rows-excel",
+            "options": { "fileName": "{macro}_{date}_{time}" }
+        }
+    ]
+}
