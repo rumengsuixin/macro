@@ -283,20 +283,16 @@ async function collectListRows(
     config: ListExtractConfig,
     startIndex = 0
 ): Promise<{ rows: ExtractRow[]; total: number }> {
-    const rows: ExtractRow[] = [];
-    const items = page.locator(config.listSelector);
-    const count = await items.count();
-    for (let i = Math.max(0, startIndex); i < count; i += 1) {
-        const item = items.nth(i);
+    // 整批取值(字段选择器留空时直接取列表项本身),再逐格清洗
+    const { raws, total } = await readFieldsBatch(page.locator(config.listSelector), config.fields, startIndex);
+    const rows = raws.map((values) => {
         const row: ExtractRow = {};
-        for (const field of config.fields) {
-            // 字段选择器留空时,直接取列表项本身
-            const target = field.selector ? item.locator(field.selector).first() : item;
-            row[field.name] = await extractFieldValue(target, field);
-        }
-        rows.push(row);
-    }
-    return { rows, total: count };
+        config.fields.forEach((field, k) => {
+            row[field.name] = cleanFieldValue(field, values[k]);
+        });
+        return row;
+    });
+    return { rows, total };
 }
 
 /** 日志限长:单条诊断日志里的属性/文本最多保留这么多字符,超出截断标注(仅展示用,不影响数据) */
@@ -630,23 +626,22 @@ async function collectListDetailPage(
     startIndex = 0
 ): Promise<{ items: { row: ExtractRow; detailUrl: string }[]; total: number }> {
     const collected: { row: ExtractRow; detailUrl: string }[] = [];
-    const items = page.locator(config.listSelector);
-    const count = await items.count();
-    for (let i = Math.max(0, startIndex); i < count; i += 1) {
-        const item = items.nth(i);
+    // 详情链接 href:详情入口由用户从 fields 中选定(detailLinkField),用该字段的 selector 在项内取;
+    // 字段缺失/留空时取列表项自身(沿用原语义)。作为附加的一列随字段整批取回,不做清洗。
+    const linkField = config.fields.find((f) => f.name === config.detailLinkField);
+    const linkSpec: RawFieldSpec = { selector: linkField?.selector ?? '', type: 'href' };
+    const { raws, total } = await readFieldsBatch(
+        page.locator(config.listSelector),
+        [...config.fields, linkSpec],
+        startIndex
+    );
+    for (const values of raws) {
         const row: ExtractRow = {};
-        for (const field of config.fields) {
-            // 字段选择器留空时,直接取列表项本身
-            const target = field.selector ? item.locator(field.selector).first() : item;
-            row[field.name] = await extractFieldValue(target, field);
-        }
-        // 取详情链接 href 并绝对化(相对当前列表页 URL)。
-        // 详情入口由用户从 fields 中选定(detailLinkField),用该字段的 selector 在项内取 href;
-        // 字段缺失/留空时取列表项自身(沿用原语义)。
-        const linkField = config.fields.find((f) => f.name === config.detailLinkField);
-        const linkLoc =
-            linkField && linkField.selector ? item.locator(linkField.selector).first() : item;
-        const href = (await linkLoc.count()) ? (await linkLoc.getAttribute('href')) ?? '' : '';
+        config.fields.forEach((field, k) => {
+            row[field.name] = cleanFieldValue(field, values[k]);
+        });
+        // 绝对化(相对当前列表页 URL)
+        const href = values[config.fields.length];
         let detailUrl = '';
         if (href) {
             try {
@@ -657,7 +652,7 @@ async function collectListDetailPage(
         }
         collected.push({ row, detailUrl });
     }
-    return { items: collected, total: count };
+    return { items: collected, total };
 }
 
 /**
@@ -812,18 +807,15 @@ async function collectDetailListRows(
         logInfo(`详情页未命中子列表(${detailListSelector}),该条按 1 行输出、详情字段留空。`);
         return [defaultDetailRow(config, { ...row })];
     }
-    const out: ExtractRow[] = [];
-    for (let i = 0; i < count; i += 1) {
-        const item = items.nth(i);
+    // 整批取值(字段选择器留空时直接取子项本身,与 collectListRows 同款语义)
+    const { raws } = await readFieldsBatch(items, config.detailFields);
+    return raws.map((values) => {
         const detailRow: ExtractRow = { ...row }; // 父行浅拷贝,避免各子行互相覆盖
-        for (const field of config.detailFields) {
-            // 字段选择器留空时,直接取子项本身(与 collectListRows 同款语义)
-            const target = field.selector ? item.locator(field.selector).first() : item;
-            detailRow[field.name] = await extractFieldValue(target, field);
-        }
-        out.push(detailRow);
-    }
-    return out;
+        config.detailFields.forEach((field, k) => {
+            detailRow[field.name] = cleanFieldValue(field, values[k]);
+        });
+        return detailRow;
+    });
 }
 
 /** 按字段类型从定位器取原始值;元素缺失时返回空串(清洗层负责 trim/转换) */
@@ -852,6 +844,126 @@ async function extractRawFieldValue(locator: Locator, field: ExtractField): Prom
 async function extractFieldValue(locator: Locator, field: ExtractField): Promise<string> {
     const raw = await extractRawFieldValue(locator, field);
     return cleanFieldValue(field, raw);
+}
+
+/** 批量取值只需要字段的这三项(list-detail 的详情链接也借它取 href) */
+type RawFieldSpec = Pick<ExtractField, 'selector' | 'type' | 'attr'>;
+
+/**
+ * 逐格取一个原始值,只问浏览器一次(extractRawFieldValue 要先 count 再取值,问两次)。
+ * evaluateAll 不等待、且选择器由 Playwright 解析,故 :text-is / xpath= 等特有写法都支持;
+ * 取第一个匹配,与 .first() 同。text 遇到非 HTMLElement(如 SVG)时退回 extractRawFieldValue,
+ * 让它照旧抛出 Playwright 的原错误,行为与以前一致。
+ */
+async function readRawOnce(target: Locator, field: RawFieldSpec): Promise<string> {
+    const r = await target.evaluateAll(
+        (els, f) => {
+            const el = els[0];
+            if (!el) {
+                return { v: '' };
+            }
+            switch (f.type) {
+                case 'text':
+                    return el instanceof HTMLElement ? { v: el.innerText ?? '' } : null;
+                case 'html':
+                    return { v: el.innerHTML ?? '' };
+                case 'attr':
+                    return { v: el.getAttribute(f.attr) ?? '' };
+                case 'href':
+                    return { v: el.getAttribute('href') ?? '' };
+                case 'src':
+                    return { v: el.getAttribute('src') ?? '' };
+                default:
+                    return { v: '' };
+            }
+        },
+        { type: field.type, attr: field.attr ?? '' }
+    );
+    return r ? r.v : extractRawFieldValue(target.first(), field as ExtractField);
+}
+
+/**
+ * 一组列表项的多个字段整批取原始值(未清洗),结果与逐格 extractRawFieldValue 一致,但往返次数从
+ * 「项数 × 字段数 × 2」降到约 1 次。
+ *
+ * 做法:把选择器交给浏览器,在页内用原生 querySelector 逐项逐字段找、读,整批交回。
+ * 两类格子页内答不了,交回 Playwright 逐格补问(readRawOnce):
+ *   ① 选择器浏览器认不得(:text-is / :has-text / xpath= 等 Playwright 特有写法)——整列都补问;
+ *   ② 原生没找到 / text 遇到非 HTMLElement —— 可能在 Shadow DOM 组件里(原生查找不穿透、
+ *      Playwright 穿透),补问一次,找得到的照样找得到。
+ * startIndex:从第几项开始(追加式「加载更多」跳过已采的旧行),与逐格版语义相同。
+ */
+async function readFieldsBatch(
+    items: Locator,
+    fields: RawFieldSpec[],
+    startIndex = 0
+): Promise<{ raws: string[][]; total: number }> {
+    const specs = fields.map((f) => ({ selector: f.selector ?? '', type: f.type, attr: f.attr ?? '' }));
+    const res = await items.evaluateAll(
+        (els, arg) => {
+            const { specs: ss, start } = arg;
+            // 浏览器认不认得这个选择器:认不得的会抛 SyntaxError
+            const native = ss.map((s) => {
+                if (!s.selector) {
+                    return true;
+                }
+                try {
+                    document.createDocumentFragment().querySelector(s.selector);
+                    return true;
+                } catch {
+                    return false;
+                }
+            });
+            const rows: Array<Array<string | null>> = [];
+            for (let i = Math.max(0, start); i < els.length; i += 1) {
+                const it = els[i];
+                rows.push(
+                    ss.map((s, k) => {
+                        if (!native[k]) {
+                            return null;
+                        }
+                        const el = s.selector ? it.querySelector(s.selector) : it;
+                        if (!el) {
+                            return null;
+                        }
+                        switch (s.type) {
+                            case 'text':
+                                return el instanceof HTMLElement ? el.innerText ?? '' : null;
+                            case 'html':
+                                return el.innerHTML ?? '';
+                            case 'attr':
+                                return el.getAttribute(s.attr) ?? '';
+                            case 'href':
+                                return el.getAttribute('href') ?? '';
+                            case 'src':
+                                return el.getAttribute('src') ?? '';
+                            default:
+                                return '';
+                        }
+                    })
+                );
+            }
+            return { total: els.length, rows };
+        },
+        { specs, start: startIndex }
+    );
+    const raws: string[][] = [];
+    for (let r = 0; r < res.rows.length; r += 1) {
+        const values = res.rows[r];
+        const out: string[] = [];
+        for (let k = 0; k < fields.length; k += 1) {
+            const v = values[k];
+            if (v !== null) {
+                out.push(v);
+                continue;
+            }
+            const item = items.nth(Math.max(0, startIndex) + r);
+            const f = fields[k];
+            out.push(await readRawOnce(f.selector ? item.locator(f.selector) : item, f));
+        }
+        raws.push(out);
+    }
+    return { raws, total: res.total };
 }
 
 /** 归一化后的行筛选变量(缺省已补全) */

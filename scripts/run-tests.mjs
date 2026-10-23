@@ -59,6 +59,7 @@ const GROUPS = {
     ],
     e2e: [
         'verify-1epin-selectors',
+        'verify-batch-extract',
         'verify-block-hold',
         'verify-block-intercept',
         'verify-body-replace',

@@ -125,7 +125,7 @@
 <h2>二、收益最大的优化</h2>
 
 <div class="item">
-    <h3>7. 列表提取往返次数太多<span class="tag">收益大 / 风险中</span></h3>
+    <h3>7. 列表提取往返次数太多<span class="tag">✅ 2026-10-23 已修复(实测 100×10 快约 67 倍),自检 verify-batch-extract;待用户真站回归</span></h3>
     <p><span class="label">位置</span><code>src/core/extractor.ts:287-297、635-642、816-824、830-849</code></p>
     <p><span class="label">现状</span>每项每字段先 <code>count()</code> 再 <code>innerText</code>，两次往返；<code>nth(i)</code> 每次重新解析 listSelector。100 行 × 10 字段约 2000 次往返。</p>
     <p><span class="label">建议</span>字段选择器全是 CSS 时，用 <code>items.evaluateAll</code> 在页面内一次取完整页；含 <code>:text-is</code> / <code>xpath=</code> 时退回逐字段（宏库里实有 25 处 <code>:text-is</code>、11 处 <code>xpath=</code>）。三段循环可合成一个 <code>extractFieldsInto(item, fields, row)</code>。需跑 <code>verify-1epin-*</code> 回归，innerText 语义要对齐。</p>
