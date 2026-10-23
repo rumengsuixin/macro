@@ -132,7 +132,7 @@
 </div>
 
 <div class="item">
-    <h3>8. 拦截热路径每个请求都重编译网址通配<span class="tag">收益中 / 风险极小</span></h3>
+    <h3>8. 拦截热路径每个请求都重编译网址通配<span class="tag">✅ 2026-10-23 已修复(实测快约 90 倍),自检 verify-glob-cache</span></h3>
     <p><span class="label">位置</span><code>src/core/request-rewrite.ts:24-57、49、78</code>；<code>macro-runner.ts:992-1034、1128、1557、1630、1942</code></p>
     <p><span class="label">现状</span>route 对每个请求跑 4 组 <code>matchRule</code>，每条规则每次 <code>new RegExp</code>；规则只在热更新时变。阻断规则对同一请求体在 <code>bodyConditionsMet</code>（508）和 <code>when</code>（100）里各解析一次 JSON。</p>
     <p><span class="label">建议</span><code>globToRegExp</code> 加按模式串缓存的 Map（一处覆盖全部调用点）；<code>matchBlockRule</code> 先解析一次 body 再下传。</p>

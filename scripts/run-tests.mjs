@@ -39,6 +39,7 @@ const GROUPS = {
         'verify-config-center',
         'verify-export-rows-excel',
         'verify-field-transform',
+        'verify-glob-cache',
         'verify-hooks',
         'verify-merge',
         'verify-merge-config',

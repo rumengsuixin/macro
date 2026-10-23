@@ -115,6 +115,7 @@
 
 <h2>拦截器纯逻辑(离线)</h2>
 <dl>
+    <dt><code>verify-glob-cache.mjs</code><span class="tag">离线</span></dt><dd>网址通配编译缓存:400+ 种写法(含转义 / ? / 结尾反斜杠 / 随机串)× 300+ 网址与修改前逐一一致 / 同一写法只编译一次 / 共用实例反复匹配不串状态 / matchRule·matchBlockRule 结果不变 / 实测提速。</dd>
     <dt><code>verify-request-rewrite</code></dt><dd>body 改写(含嵌套追加、原型污染防护)。</dd>
     <dt><code>verify-response-rewrite</code></dt><dd>响应头改写。</dd>
     <dt><code>verify-response-body-rewrite</code></dt><dd>响应体 / 状态码 / mock 决策:动作探测 / 状态码 clamp / when 门槛 / setBody 优先与空串 / mock 缺省 200 / 旧只改头规则不受影响。</dd>
