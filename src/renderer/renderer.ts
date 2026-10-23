@@ -177,7 +177,6 @@ interface ConfigFileInfo {
 }
 
 interface ElectronAPI {
-    getWebviewPreloadPath(): Promise<string>;
     saveMacro(macro: Macro, captures?: MacroCaptures | null): Promise<string | null>;
     loadMacro(): Promise<{ macro: Macro; captures: MacroCaptures | null; filePath: string } | null>;
     persistMacro(macro: Macro, captures: MacroCaptures | null, filePath: string): Promise<string | null>;

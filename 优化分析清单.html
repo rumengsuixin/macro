@@ -191,7 +191,7 @@
 </div>
 
 <div class="item">
-    <h3>15. 其它无用代码</h3>
+    <h3>15. 其它无用代码<span class="tag">✅ 2026-10-23 已清理(PassiveWatcher 门面按约定暂不动)</span></h3>
     <ul>
         <li><code>PassiveWatcher</code> 门面类（<code>passive-watcher.ts:68-103</code>）产品代码已不用，main.ts:30 / preload.ts:8 只取类型，单任务实际走 <code>main.ts:819-826</code> 的 WatchManager；只剩 5 个 verify 脚本在用。「空状态」字面量另有三份：<code>watch-task.ts:111</code>、<code>watch-manager.ts:99</code>、<code>passive-watcher.ts:78</code>。</li>
         <li><code>getWebviewPreloadPath</code> 三处定义零调用：<code>preload.ts:74</code>、<code>renderer.ts:180</code>、<code>main.ts:306</code>（main.ts:240 已强制注入 preload）。</li>

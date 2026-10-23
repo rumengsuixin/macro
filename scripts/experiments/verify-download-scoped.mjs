@@ -14,7 +14,7 @@
 //   C. noDefaults + per-target 设置 + 自行监听 downloadWillBegin/downloadProgress,能否捕获工具窗口的下载
 //   D. 在 C 的配置下,用户页的下载是否**不受影响**(落到浏览器默认目录、保留原文件名)
 //
-// 运行:node scripts/verify-download-scoped.mjs
+// 运行:node scripts/experiments/verify-download-scoped.mjs
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

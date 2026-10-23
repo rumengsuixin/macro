@@ -14,8 +14,8 @@
 //   1:N 展开的行数由快照决定(没重访详情页就无从得知子项数,沿用上次观测值);
 //   改列表侧字段(含 label/order/hidden)不作废快照。
 // - **写恒开、读按开关**(reuse):提取端无条件 get/record,「这次要不要复用」收口在本模块。
-// - **写模式按 reuse 分叉**:全量跑(reuse=false)先 truncate——这一轮会重抓每一项、旧条目全被取代,
-//   追加只会让同一 u 攒重复行;补抓跑(reuse=true)才 append,只追加本轮实抓的少数 miss 项。
+// - **写盘 = 首次写前压实 + 本轮 append**(全量跑与补抓跑同一套):首次写盘时把去重后的旧条目
+//   原样写回(tmp + rename),再追加本轮结果——旧记录不因重跑或中途停止而丢,文件也不无界增长(见 compact)。
 //
 // 铁律(同 timeline-recorder / record-body-index):写失败即熔断(disabled),后续静默不写不抛,
 // 绝不拖垮回放主流程;目录懒建,非 list-detail 的宏连目录都不会创建。
@@ -186,34 +186,34 @@ class FileResumeStore implements ResumeStore {
      * 读旧快照建索引。读取全部宽容(照 loadMacroCaptures 的「坏 JSON 不抛」):
      * 文件不存在 → 无快照且无需轮转;头行非法 / v、sig 不符 → 无快照且需轮转;单行坏 JSON → 跳过该行。
      */
-    private load(reuse: boolean): { usable: boolean; shouldRotate: boolean; okCount: number } {
+    private load(reuse: boolean): { shouldRotate: boolean; okCount: number } {
         let content: string;
         try {
             content = fs.readFileSync(this.file, 'utf-8');
         } catch {
-            return { usable: false, shouldRotate: false, okCount: 0 }; // 不存在/不可读:当无快照
+            return { shouldRotate: false, okCount: 0 }; // 不存在/不可读:当无快照
         }
         const lines = content.split('\n').filter((l) => l.trim());
         if (lines.length === 0) {
-            return { usable: false, shouldRotate: false, okCount: 0 }; // 空文件:直接重写,无需轮转
+            return { shouldRotate: false, okCount: 0 }; // 空文件:直接重写,无需轮转
         }
         let head: unknown;
         try {
             head = JSON.parse(lines[0]);
         } catch {
             logInfo('补抓快照:首行不是合法 JSON,视为无快照并轮转旧文件,本次将全量抓取。');
-            return { usable: false, shouldRotate: true, okCount: 0 };
+            return { shouldRotate: true, okCount: 0 };
         }
         const h = head as Partial<SnapshotHeader>;
         if (h.kind !== 'resume-snapshot' || h.v !== SNAPSHOT_VERSION) {
             logInfo('补抓快照:文件类型或版本不符,视为无快照并轮转旧文件,本次将全量抓取。');
-            return { usable: false, shouldRotate: true, okCount: 0 };
+            return { shouldRotate: true, okCount: 0 };
         }
         if (h.sig !== this.header.sig) {
             logInfo(
                 '补抓快照:提取规则的详情侧已变更(选择器/清洗链/字段等),旧快照作废并轮转,本次将全量抓取。'
             );
-            return { usable: false, shouldRotate: true, okCount: 0 };
+            return { shouldRotate: true, okCount: 0 };
         }
         let okCount = 0;
         for (let i = 1; i < lines.length; i += 1) {
@@ -244,7 +244,7 @@ class FileResumeStore implements ResumeStore {
                 ? `补抓快照:已载入 ${this.entries.size} 条记录(其中可复用 ${okCount} 条)。`
                 : `补抓快照:本次全量抓取,已保留上轮 ${this.entries.size} 条记录(不复用,仅防中途中断时丢失)。`
         );
-        return { usable: true, shouldRotate: false, okCount };
+        return { shouldRotate: false, okCount };
     }
 
     get(detailUrl: string): ExtractRow[] | null {

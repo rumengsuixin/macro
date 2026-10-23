@@ -39,7 +39,7 @@
 <p class="lead">二爪鱼 <code>scripts/verify-*.mjs</code> 等自检脚本各测什么、需要什么前置。脚本名大多自解释,这里只补「测住了哪些容易回归的点」。</p>
 
 <div class="note">
-    <strong>一条命令跑完</strong>:<code>npm test</code>(先 build,再顺序跑 unit + e2e + chrome 三组,即本机不联网能跑的全部,汇总通过/失败/耗时,完整输出在 <code>test-results/</code>)· <code>npm run test:unit</code>(只跑纯逻辑组,约 1 分钟)· <code>node scripts/run-tests.mjs net</code>(要联网的)· <code>--filter 关键字</code> 只跑名字含它的 · <code>--list</code> 看分组。每个自检归哪组只登记在 <code>scripts/run-tests.mjs</code> 一处;新加自检忘了登记,运行时会提醒。manual(要真实 AdsPower / AI 网关 / 银行 exe)与 experiment(早期实验)两组不自动跑。<br>
+    <strong>一条命令跑完</strong>:<code>npm test</code>(先 build,再顺序跑 unit + e2e + chrome 三组,即本机不联网能跑的全部,汇总通过/失败/耗时,完整输出在 <code>test-results/</code>)· <code>npm run test:unit</code>(只跑纯逻辑组,约 1 分钟)· <code>node scripts/run-tests.mjs net</code>(要联网的)· <code>--filter 关键字</code> 只跑名字含它的 · <code>--list</code> 看分组。每个自检归哪组只登记在 <code>scripts/run-tests.mjs</code> 一处;新加自检忘了登记,运行时会提醒。manual(要真实 AdsPower / AI 网关 / 银行 exe)一组不自动跑;早期可行性实验归档在 <code>scripts/experiments/</code>,也不自动跑。<br>
     <strong>前置(统一说明一次)</strong>:多数自检需先 <code>npm run build</code>;E2E 需 <code>MACRO_HEADLESS=1</code>;本机缺 headless_shell 时前置 <code>PLAYWRIGHT_BROWSERS_PATH=&lt;repo&gt;/build/ms-playwright</code> 走捆绑 Chromium。<br>
     <strong>环境变量</strong>:<code>MACRO_HEADLESS=1</code>(无头)· <code>MACRO_TIMEOUT=60000</code>(回放全局超时,慢站调大)· 环境若已设 <code>ELECTRON_RUN_AS_NODE=1</code> 务必用 <code>npm start</code> 而非 <code>electron .</code>。
 </div>
@@ -106,7 +106,7 @@
     <dt><code>verify-watch-live.mjs</code><span class="tag">真机</span></dt><dd>在用户已开的真实 AdsPower 环境里跑监听、盯本地陪练页:空采集告警 / 批量丢失 / 下载捕获 / 空转唤回先导航 / 手动关窗停止 / 零残留 + 用户原有页面地址一字未变。需先开环境并起陪练页 <code>node scripts/watch-demo-server.mjs</code>。</dd>
 </dl>
 
-<h2>旁路监听可行性探测(一次性实测,结论见 <code>旁路监听可行性实测.html</code>)</h2>
+<h2>旁路监听可行性探测(一次性实测,已归档到 <code>scripts/experiments/</code>,结论见 <code>旁路监听可行性实测.html</code>)</h2>
 <dl>
     <dt><code>verify-nodefaults</code></dt><dd><code>connectOverCDP</code> 带不带 <code>noDefaults</code> 对用户页焦点的 A/B 对照。</dd>
     <dt><code>verify-focus-real</code> / <code>verify-focus-sanity</code></dt><dd>用 Win32 前台窗口 + 裸 CDP 重测「是否抢焦点」,及 <code>document.hasFocus()</code> 失灵的阴性对照。</dd>

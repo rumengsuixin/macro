@@ -10,7 +10,7 @@
 //   B 组 connectOverCDP(url,{noDefaults:1}) → 观察是否真的不污染
 // 判据取**已被阴性对照证明有效**的指标:让页面先真实失焦,再看接管是否把它翻成 true。
 //
-// 运行:node scripts/verify-nodefaults.mjs
+// 运行:node scripts/experiments/verify-nodefaults.mjs
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

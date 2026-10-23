@@ -7,7 +7,7 @@
 //   ② 纯裸 CDP 连接(不挂 Playwright)下的 document.hasFocus / visibilityState
 // 并顺带确证焦点模拟这件事本身(它意味着 Playwright 会污染用户页面的焦点感知)。
 //
-// 运行:node scripts/verify-focus-real.mjs
+// 运行:node scripts/experiments/verify-focus-real.mjs
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

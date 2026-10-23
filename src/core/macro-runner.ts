@@ -167,7 +167,6 @@ function headerListValue(
     return undefined;
 }
 
-/** 现状写死值构成的默认回放档:无 session.replayProfile(无头/单测)时兜底,保证行为与历史一致 */
 /**
  * 从一组页面里挑出**旁路监听自己开的那几扇窗**,回放接管时必须避开它们。
  *
@@ -204,6 +203,7 @@ async function collectWatchOwnedPages(
     return mine;
 }
 
+/** 现状写死值构成的默认回放档:无 session.replayProfile(无头/单测)时兜底,保证行为与历史一致 */
 function defaultReplayProfile(): ReplayProfile {
     return {
         globalTimeoutMs: 60000,
@@ -2612,10 +2612,6 @@ export class MacroRunner {
         this.resendMissWarned.clear();
     }
 
-    /**
-     * 分发并执行单个步骤;stepIndex 仅用于 pause 步骤向 UI 报告位置。
-     * context 传入时,等待类步骤会兼顾「随后弹出的新窗口」(解决活动页切换晚于下一步的竞态)。
-     */
     /** 按当前档算一次步骤间延时:min==max=固定;min<max=区间随机(拟人化);max<=0=不延时 */
     private pickStepDelay(): number {
         const { min, max } = this.replay.stepDelay;
@@ -2700,6 +2696,10 @@ export class MacroRunner {
         }
     }
 
+    /**
+     * 分发并执行单个步骤;stepIndex 仅用于 pause 步骤向 UI 报告位置。
+     * context 传入时,等待类步骤会兼顾「随后弹出的新窗口」(解决活动页切换晚于下一步的竞态)。
+     */
     private async executeStep(
         page: Page,
         step: Step,

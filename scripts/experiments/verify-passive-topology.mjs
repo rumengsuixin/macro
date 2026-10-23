@@ -8,7 +8,7 @@
 //   V5 createIsolatedWorld 里的 fetch:带不带 cookie、能否绕开页面对 window.fetch 的 hook
 //   V6 Playwright 自己的 context.newPage() 会不会抢用户焦点(决定能否直接复用现有 runner)
 //
-// 运行:node scripts/verify-passive-topology.mjs
+// 运行:node scripts/experiments/verify-passive-topology.mjs
 import http from 'node:http';
 import { chromium } from 'playwright';
 import WebSocket from 'ws';

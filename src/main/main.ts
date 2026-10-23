@@ -302,8 +302,6 @@ function createWindow(): void {
 
 /** 注册所有 IPC 处理器 */
 function registerIpc(): void {
-    ipcMain.handle('get-webview-preload-path', () => webviewPreloadPath);
-
     ipcMain.handle(
         'save-macro',
         async (_e, macro: Macro, captures?: MacroCaptures | null): Promise<string | null> => {

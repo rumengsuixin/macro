@@ -6,7 +6,7 @@
 //   翻得动 → 测量有效,第三轮结论成立
 //   翻不动 → 测量失灵,第三轮全部焦点结论作废,需换指标(如 Page.getLayoutMetrics / 系统前台窗口)
 //
-// 运行:node scripts/verify-focus-sanity.mjs
+// 运行:node scripts/experiments/verify-focus-sanity.mjs
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

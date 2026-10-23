@@ -13,7 +13,7 @@
 //   chrome     要用本机安装的 Chrome(旁路监听那批,路径写死 Windows),不联网
 //   net        要访问真实网站(toscrape 演示站)
 //   manual     要真实外部软件(AdsPower 环境 / AI 网关 / 银行 exe),不自动跑
-//   experiment 早期可行性实验,不测产品代码,不自动跑
+// 早期可行性实验(不测产品代码)归档在 scripts/experiments/,不在这里登记、也不会被跑。
 //
 // 逐个顺序跑、不并发:部分自检用了固定端口,并发会互相抢。
 // 每个自检的完整输出写到 test-results/<名字>.log(已 gitignore),失败时这里只打印末尾几行。
@@ -110,18 +110,6 @@ const GROUPS = {
         'verify-bank-integrate', // 需本机 xlsxIntgration 打包好的 exe 与样本
         'test-ai', // 需 AI 网关在跑
         'test-selector-fix', // 需 AI 网关在跑
-    ],
-    experiment: [
-        'verify-download-no-trace',
-        'verify-download-scope-precise',
-        'verify-download-scoped',
-        'verify-download-via-fetch',
-        'verify-focus-real',
-        'verify-focus-sanity',
-        'verify-nodefaults',
-        'verify-passive-topology',
-        'verify-passive-topology2',
-        'verify-passive-topology3',
     ],
 };
 const DEFAULT_GROUPS = ['unit', 'e2e', 'chrome'];

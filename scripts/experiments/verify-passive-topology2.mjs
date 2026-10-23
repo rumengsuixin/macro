@@ -7,7 +7,7 @@
 //   W4 【完整场景】用户从没打开过目标页:工具自己开窗 → 导航 → 翻页 → 提取,全程用户页零变化
 //   W5 工具窗口被用户手动关掉时,监听侧能否感知(决定容错设计)
 //
-// 运行:node scripts/verify-passive-topology2.mjs
+// 运行:node scripts/experiments/verify-passive-topology2.mjs
 import http from 'node:http';
 import { chromium } from 'playwright';
 import WebSocket from 'ws';

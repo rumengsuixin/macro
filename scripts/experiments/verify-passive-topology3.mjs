@@ -13,7 +13,7 @@
 //   X6 Playwright context.newPage() 在真实浏览器下会不会抢焦点
 //   X7 工具窗口被关时监听侧能否感知
 //
-// 运行:node scripts/verify-passive-topology3.mjs
+// 运行:node scripts/experiments/verify-passive-topology3.mjs
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -70,9 +70,6 @@ export interface HeldRequestEvent {
 }
 
 const api = {
-    /** 获取 webview 录制 preload 的绝对路径 */
-    getWebviewPreloadPath: (): Promise<string> => ipcRenderer.invoke('get-webview-preload-path'),
-
     /** 保存宏(弹出保存对话框),返回写入路径或 null(取消);captures 为离线校正用的选择器上下文旁车 */
     saveMacro: (macro: Macro, captures?: MacroCaptures | null): Promise<string | null> =>
         ipcRenderer.invoke('save-macro', macro, captures),
