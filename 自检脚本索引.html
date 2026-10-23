@@ -102,7 +102,7 @@
     <dt><code>verify-watch-empty.mjs</code><span class="tag">约 1.5 分钟</span></dt><dd>空采集告警 + 行键端到端:逐轮累加只报一次 / 恢复后复位 / single 模式字段全空也算空 / rowKey 让改值不被记成增删。慢是因为 list 模式一行没命中时 extractor 空等 30 秒。</dd>
     <dt><code>verify-row-diff.mjs</code><span class="tag">离线</span></dt><dd>行级 diff:增删改归位 / 一行多字段扁平 + 行数去重 / 无 rowKey 退化成增删 / 字段顺序无关 / 缺键兜底计数 / 重复键按序配对 / massRemoval 两道门槛与「整批换新」不误判 / 摘要只省展示不丢数据。</dd>
     <dt><code>verify-window-pool.mjs</code></dt><dd>三态窗口池:离线用假窗口钉死借还幂等 / 三态判据 / Belady 淘汰「下次到点最远」而非 LRU / 在租·忙·不可回收·超限不丢数据;在线用真 Chrome 证空转往返采得到新数据、挂 beforeunload 的页也收得掉、关空转窗只重开一扇。</dd>
-    <dt><code>verify-watch-multi.mjs</code></dt><dd>多任务前置:一条连接开多扇窗同时各自满速 / 两扇窗互不牵连 / 监听连接(noDefaults)与回放连接同连一台浏览器互不污染;并钉住「回放接管挑现有页时可能挑中监听窗口」这条风险。</dd>
+    <dt><code>verify-watch-multi.mjs</code></dt><dd>多任务前置:一条连接开多扇窗同时各自满速 / 两扇窗互不牵连 / 监听连接(noDefaults)与回放连接同连一台浏览器互不污染;并钉住「回放接管挑现有页时可能挑中监听窗口」这条风险。⚠️ 要开真 Chrome 窗口,结果受桌面前台状态影响(有人在用电脑时更明显):第 ④ 项偶发「用户页被遮挡 / 降频」,重跑即可;基线时用户窗没拿到系统前台则焦点不计入比较。</dd>
     <dt><code>verify-watch-live.mjs</code><span class="tag">真机</span></dt><dd>在用户已开的真实 AdsPower 环境里跑监听、盯本地陪练页:空采集告警 / 批量丢失 / 下载捕获 / 空转唤回先导航 / 手动关窗停止 / 零残留 + 用户原有页面地址一字未变。需先开环境并起陪练页 <code>node scripts/watch-demo-server.mjs</code>。</dd>
 </dl>
 

@@ -277,10 +277,16 @@ check(isFull(sb), '③ 第二扇窗同时也满速', 'ticks ' + sb.ticks + '/rAF
 // 对照本身就已经 hidden/降频时,这台机器此刻的桌面状态根本承载不了「有没有被我们遮挡」这条判据
 // (远程桌面、窗口被别的程序压住都会这样)。如实跳过,而不是记一笔假失败。
 if (userBase.vis === 'visible' && isFull(userBase)) {
+    // 焦点同理:基线时用户窗就没拿到系统前台(新起的 Chrome 常被 Windows 防抢焦点机制拦下,
+    // 那时我们还一行没跑),「我们有没有抢走焦点」这一问就无从判起,焦点不参与比较、只记参考值。
+    const focusComparable = userBase.focus === true;
     check(
-        su1.vis === userBase.vis && su1.focus === userBase.focus && gear(su1) === gear(userBase),
+        su1.vis === userBase.vis &&
+            (!focusComparable || su1.focus === userBase.focus) &&
+            gear(su1) === gear(userBase),
         '④ 开着两扇监听窗期间,用户页的可见性/焦点/档位一律没变',
         '可见性 ' + userBase.vis + ' → ' + su1.vis + ',焦点 ' + userBase.focus + ' → ' + su1.focus +
+            (focusComparable ? '' : '(基线时用户窗不在系统前台,焦点不计入)') +
             ',' + gear(userBase) + ' → ' + gear(su1) + '(ticks ' + userBase.ticks + ' → ' + su1.ticks + ')'
     );
 } else {
