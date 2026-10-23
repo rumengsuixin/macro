@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>优化分析清单</title>
+<style>
+    :root {
+        --bg: #f7f9fb;
+        --card: #ffffff;
+        --text: #1f2933;
+        --muted: #616e7c;
+        --line: #e4e7eb;
+        --accent: #0b7285;
+        --bug: #c92a2a;
+        --code-bg: #eef2f6;
+    }
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --bg: #14181d;
+            --card: #1c2128;
+            --text: #e4e7eb;
+            --muted: #9aa5b1;
+            --line: #2d333b;
+            --accent: #3bc9db;
+            --bug: #ff8787;
+            --code-bg: #262c34;
+        }
+    }
+    * { box-sizing: border-box; }
+    body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.7 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    main { max-width: 920px; margin: 0 auto; padding: 32px 16px 64px; }
+    h1 { font-size: 24px; margin: 0 0 4px; }
+    .meta { color: var(--muted); font-size: 13px; margin-bottom: 28px; }
+    h2 {
+        font-size: 18px;
+        margin: 36px 0 12px;
+        padding-bottom: 6px;
+        border-bottom: 2px solid var(--accent);
+    }
+    .item {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px 16px;
+        margin: 10px 0;
+    }
+    .item h3 { font-size: 15px; margin: 0 0 6px; }
+    .item p { margin: 4px 0; }
+    .label { color: var(--muted); font-size: 13px; margin-right: 4px; }
+    .bug h3 { color: var(--bug); }
+    code {
+        background: var(--code-bg);
+        padding: 1px 5px;
+        border-radius: 4px;
+        font: 13px Consolas, "Courier New", monospace;
+        word-break: break-all;
+    }
+    ul { margin: 4px 0; padding-left: 20px; }
+    .tag {
+        display: inline-block;
+        font-size: 12px;
+        padding: 0 6px;
+        border-radius: 4px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+        margin-left: 6px;
+        font-weight: normal;
+    }
+    .note { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+<h1>优化分析清单</h1>
+<div class="meta">2026-10-23 全仓只读分析结果（临时记录，尚未改动任何代码）。行号以分析时代码为准，改动前请重新核对。</div>
+
+<h2>一、真毛病（顺带发现，不只是优化）</h2>
+
+<div class="item bug">
+    <h3>1. 只开 JS Hook 时探针不生效<span class="tag">已亲自核实</span></h3>
+    <p><span class="label">位置</span><code>src/main/main.ts:1370-1406</code>；对照 <code>src/core/macro-runner.ts:1830-1833</code></p>
+    <p><span class="label">现状</span>决定「要不要把拦截规则交给回放引擎」的条件里列了 8 个支路，唯独漏了 jsHooks。jsHooks 按设计独立于总闸，所以总闸关、只配 jsHooks 时规则不会传过去，引擎直接 return、不注入探针。<code>verify-js-hook.mjs:140</code> 绕过 main.ts 直接把规则交给引擎，所以测不出来。</p>
+    <p><span class="label">建议</span>无条件 <code>options.requestRules = requestRules</code>（引擎 1172-1179 已逐支路自判）；日志改成按支路表循环打印。</p>
+</div>
+
+<div class="item bug">
+    <h3>2. 配置写盘不是原子的，写坏后任务表会整个丢掉<span class="tag">已亲自核实</span></h3>
+    <p><span class="label">位置</span><code>src/core/json-config.ts:52-54</code>；<code>src/storage/watch-task-store.ts:141-146</code>；<code>src/main/main.ts:859-860</code></p>
+    <p><span class="label">现状</span><code>saveJsonConfig</code> 直接覆盖原文件。中途崩溃写坏 → 下次读到坏 JSON 回退空表 → 用户再保存一次，空表覆盖原文件，任务永久丢失。</p>
+    <p><span class="label">建议</span>先写临时文件再 rename（<code>resume-store.ts</code> 已有此写法）；读到坏 JSON 时先备份 <code>.bak</code>，且不允许拿兜底空表覆盖原文件。</p>
+</div>
+
+<div class="item bug">
+    <h3>3. row-diff.ts 源码里直接写着控制字符，git 当成二进制<span class="tag">已亲自核实</span></h3>
+    <p><span class="label">位置</span><code>src/core/row-diff.ts:78、80</code></p>
+    <p><span class="label">现状</span>78 行模板串里有原样 NUL（0x00），80 行有原样 SOH（0x01）。git 显示 <code>Bin 0 -&gt; 10608 bytes</code>，diff / blame / grep 全失效，Edit 工具也拒改。</p>
+    <p><span class="label">建议</span>改成 <code>\u0000</code> / <code>\u0001</code> 转义，零风险。</p>
+</div>
+
+<div class="item bug">
+    <h3>4. 挂起请求列表全量重画，用户的勾选被清掉</h3>
+    <p><span class="label">位置</span><code>src/renderer/renderer.ts:1621-1683</code>（1683 复位全选框）；触发点 1806（新请求到达）、1758（顺序放行每放一条）</p>
+    <p><span class="label">建议</span>按 holdId 只增删对应那一行，保留其它行的勾选。</p>
+</div>
+
+<div class="item bug">
+    <h3>5. adspower-attach 抄了 adspower 的代码，却漏了「远程接口」检查</h3>
+    <p><span class="label">位置</span><code>src/core/browser-providers/adspower-attach.ts:52-57</code>；对照 <code>adspower.ts:242-249、274</code></p>
+    <p><span class="label">现状</span>凭据读取、密钥校验逐行复制，但 adspower.ts:274 那条「接口在远程、返回的调试地址却是 127.0.0.1 时提前报清楚」没抄。用户填远程地址时只看到看不懂的 ECONNREFUSED。</p>
+    <p><span class="label">建议</span>抽 <code>readAdsPowerCreds(cfg)</code> 与 <code>assertReachableWs(apiBase, ws)</code> 两函数共用。</p>
+</div>
+
+<div class="item bug">
+    <h3>6. 错误截图按秒命名，同一秒内会互相覆盖</h3>
+    <p><span class="label">位置</span><code>src/core/macro-runner.ts:3117</code>（<code>timestamp()</code>）</p>
+    <p><span class="label">建议</span>加毫秒或序号；顺带与 <code>timeline-recorder.ts:71</code>、<code>main.ts:1523</code> 的时间戳函数合并成一份。</p>
+</div>
+
+<h2>二、收益最大的优化</h2>
+
+<div class="item">
+    <h3>7. 列表提取往返次数太多<span class="tag">收益大 / 风险中</span></h3>
+    <p><span class="label">位置</span><code>src/core/extractor.ts:287-297、635-642、816-824、830-849</code></p>
+    <p><span class="label">现状</span>每项每字段先 <code>count()</code> 再 <code>innerText</code>，两次往返；<code>nth(i)</code> 每次重新解析 listSelector。100 行 × 10 字段约 2000 次往返。</p>
+    <p><span class="label">建议</span>字段选择器全是 CSS 时，用 <code>items.evaluateAll</code> 在页面内一次取完整页；含 <code>:text-is</code> / <code>xpath=</code> 时退回逐字段（宏库里实有 25 处 <code>:text-is</code>、11 处 <code>xpath=</code>）。三段循环可合成一个 <code>extractFieldsInto(item, fields, row)</code>。需跑 <code>verify-1epin-*</code> 回归，innerText 语义要对齐。</p>
+</div>
+
+<div class="item">
+    <h3>8. 拦截热路径每个请求都重编译网址通配<span class="tag">收益中 / 风险极小</span></h3>
+    <p><span class="label">位置</span><code>src/core/request-rewrite.ts:24-57、49、78</code>；<code>macro-runner.ts:992-1034、1128、1557、1630、1942</code></p>
+    <p><span class="label">现状</span>route 对每个请求跑 4 组 <code>matchRule</code>，每条规则每次 <code>new RegExp</code>；规则只在热更新时变。阻断规则对同一请求体在 <code>bodyConditionsMet</code>（508）和 <code>when</code>（100）里各解析一次 JSON。</p>
+    <p><span class="label">建议</span><code>globToRegExp</code> 加按模式串缓存的 Map（一处覆盖全部调用点）；<code>matchBlockRule</code> 先解析一次 body 再下传。</p>
+</div>
+
+<div class="item">
+    <h3>9. 主进程同步写盘，会卡界面<span class="tag">收益中 / 风险中</span></h3>
+    <p><span class="label">位置</span><code>timeline-recorder.ts:170</code>、<code>record-body-index.ts:123</code>、<code>js-hook-index.ts:91</code>（每条 <code>appendFileSync</code>）；<code>macro-runner.ts:1775、1806、1924</code>（整个请求/响应体 <code>writeFileSync</code>）；<code>watch-download.ts:112</code>、<code>watch-task.ts:302</code></p>
+    <p><span class="label">现状</span>回放与监听都跑在 Electron 主进程（<code>main.ts:496</code>），大体积写盘会卡住 IPC 和界面。</p>
+    <p><span class="label">建议</span>追加写入流 / <code>fs.promises</code>。注意回放结束要等缓冲写完，否则丢最后几行。</p>
+</div>
+
+<div class="item">
+    <h3>10. 一次热更新连着刷新三次 CDP 会话<span class="tag">收益中 / 风险小 · 已亲自核实</span></h3>
+    <p><span class="label">位置</span><code>macro-runner.ts:1437、1740、1759</code> 各自 <code>void refreshDumpCdp()</code>；<code>updateRequestRules</code> 1186-1197 连着调</p>
+    <p><span class="label">现状</span>已挂会话被重复下发 3 次 <code>Fetch.enable</code>；未挂页面并发新建 3 个会话再靠 2077-2086 去重关掉 2 个，日志刷「重复 session」。</p>
+    <p><span class="label">建议</span>apply* 只改状态；1172-1179 与 1190-1196 合并成 <code>applyAll</code>，末尾统一刷新一次。</p>
+</div>
+
+<div class="item">
+    <h3>11. 录制时每多一步整表重画 + 整体序列化<span class="tag">收益中 / 风险中</span></h3>
+    <p><span class="label">位置</span><code>renderer.ts:1553</code>（addStep）→ 1062（renderSteps 清空重建）→ 500（captureHistoryOnRender 整体 <code>JSON.stringify</code>）</p>
+    <p><span class="label">现状</span>录 n 步总开销 O(n²)，滚动步骤多时明显。</p>
+    <p><span class="label">建议</span>末尾 URL 组增量追加一行，或 requestAnimationFrame 合并重绘。撤销粒度、URL 分组、连续滚动折叠的末组需重算。</p>
+</div>
+
+<div class="item">
+    <h3>12. 「提取规则」输入框无防抖，每键解析三遍<span class="tag">收益中 / 风险小</span></h3>
+    <p><span class="label">位置</span><code>renderer.ts:2802</code>；<code>parseValidListRules</code> 调两次（2177、2152）+ <code>parseListActionRules</code> 一次；list-action 模式还整块重建动作编辑器（2768）</p>
+    <p><span class="label">建议</span>只解析一次传下去 + 150ms 防抖。</p>
+</div>
+
+<div class="item">
+    <h3>13. 其它小热点<span class="tag">收益小</span></h3>
+    <ul>
+        <li>行筛选每行都取整行 text 和 innerHTML，条件里没用到也取：<code>extractor.ts:923-932</code> → 预扫条件里用到的变量名，按需取。</li>
+        <li><code>field-transform.ts:29</code> 每个值都 <code>new RegExp</code> → 缓存。</li>
+        <li><code>excel-exporter.ts:36-40</code> 每单元格设一次 numFmt → 按列设；60-66 用 <code>includes</code> 去重 → Set。</li>
+        <li><code>extractor.ts:79-99</code> 每 250ms 轮询项数 → <code>locator(listSelector).nth(before).waitFor({state:'attached'})</code>。</li>
+        <li>滚动到底 <code>macro-runner.ts:2857-2868</code> 对所有元素调 <code>getComputedStyle</code> → 先判 <code>scrollHeight - clientHeight &gt; 4</code> 再取样式。</li>
+        <li>主日志 <code>renderer.ts:558</code> 每行设一次 scrollTop 强制重排 → rAF 批量追加（是否限行数需权衡「禁止截断数据」规则）。</li>
+        <li>每条监听推送整表重画任务列表 <code>renderer.ts:3743</code> → 按 id 只更新该行。</li>
+    </ul>
+</div>
+
+<h2>三、无用代码</h2>
+
+<div class="item">
+    <h3>14. request-interceptor.ts 整个 671 行无产品代码引用</h3>
+    <p><span class="label">位置</span><code>src/main/request-interceptor.ts</code>；仅 <code>scripts/_intercept-e2e.cjs:11</code>、<code>_timeline-record-e2e.cjs:13</code> 引用，<code>verify-request-rewrite.mjs:11</code> 只借它转出的 3 个纯函数；<code>main.ts:25、255-257</code> 注释已写明不接线</p>
+    <p><span class="label">建议</span>删除，连带删两个 cjs、<code>verify-request-intercept.mjs</code>、<code>verify-timeline-record.mjs</code>，以及只剩它用的 <code>request-rewrite.ts:1041 rewriteResponseHeaderEntries</code>；<code>verify-request-rewrite.mjs</code> 改从 <code>dist/core/request-rewrite.js</code> 引入。<strong>前提：确认以后不恢复录制端拦截。</strong></p>
+</div>
+
+<div class="item">
+    <h3>15. 其它无用代码</h3>
+    <ul>
+        <li><code>PassiveWatcher</code> 门面类（<code>passive-watcher.ts:68-103</code>）产品代码已不用，main.ts:30 / preload.ts:8 只取类型，单任务实际走 <code>main.ts:819-826</code> 的 WatchManager；只剩 5 个 verify 脚本在用。「空状态」字面量另有三份：<code>watch-task.ts:111</code>、<code>watch-manager.ts:99</code>、<code>passive-watcher.ts:78</code>。</li>
+        <li><code>getWebviewPreloadPath</code> 三处定义零调用：<code>preload.ts:74</code>、<code>renderer.ts:180</code>、<code>main.ts:306</code>（main.ts:240 已强制注入 preload）。</li>
+        <li><code>scripts/doc-coverage.mjs:5-6</code> 写死不存在的 <code>dumps/rec-index-20260814-100531351.jsonl</code>，必报错。</li>
+        <li>10 个 verify 脚本不引用产品代码、实为可行性实验：<code>verify-passive-topology</code>/<code>topology2</code>/<code>topology3</code>、<code>verify-focus-real</code>/<code>focus-sanity</code>、<code>verify-download-no-trace</code>/<code>scope-precise</code>/<code>scoped</code>/<code>via-fetch</code>、<code>verify-nodefaults</code> → 挪到 <code>scripts/experiments/</code>。</li>
+        <li><code>resume-store.ts:189/247</code> 返回的 <code>usable</code> 没人读；文件头 17-18 行仍写「全量跑先 truncate」，实际已改为压实（346）。</li>
+        <li><code>macro-runner.ts:170</code> 与 <code>2605-2608</code> 两段文档注释挂错了函数。</li>
+    </ul>
+</div>
+
+<h2>四、重复代码</h2>
+
+<div class="item">
+    <h3>16. 渲染层</h3>
+    <ul>
+        <li><strong>页内注入定位脚本复制 4 份</strong>：<code>renderer.ts:4985-4997、5025-5030、5061-5069、5189-5196</code>，q / vis / uniqVisible / 指纹回退几乎一字不差；5027 的 hit/act 又与 TS 的 <code>isActionable</code>/<code>matchHitsTarget</code>（5279-5307）重复。→ 写成 TS 函数用 <code>fn.toString()</code> 拼进注入脚本，或抽公共常量串（无自检覆盖，需手动回归）。</li>
+        <li><code>fixWithCapture</code>（5349-5398）与 <code>fixWithLiveDom</code>（5401-5458）AI 重试循环约 90% 相同 → 抽 <code>aiFixLoop(verify 回调)</code>。</li>
+        <li>旁路监听「表单 → 配置」两份：3400-3447 与 <code>formToTask</code> 3482-3514；状态文案 3370-3382 与 3577-3587；<code>watchTime(new Date().toISOString())</code> 5 处 → 抽 <code>readWatchForm()</code> / <code>statusParts()</code>。注意 <code>verify-watch-ipc.mjs:97、110</code> 按字面断言，需同步改。</li>
+        <li>零散：右键菜单三个内联输入框骨架相同（1287-1448）；五个 insertX（1450-1551）可合成 <code>insertStepAt</code>；9 处面板折叠绑定（3163…4526）可按 <code>FOCUS_PANELS</code>（5930）循环绑；「readMacro 后判空」3 处（4384、4400、4453）；运行收尾 3 处（2943、4425、4489）；两个分隔条拖动函数（5832-5916）。</li>
+    </ul>
+</div>
+
+<div class="item">
+    <h3>17. 主进程与核心</h3>
+    <ul>
+        <li><code>ai-extract.ts</code> 的 <code>generateExtract</code>（473-544）与 <code>fixSelector</code>（601-675）结构相同 → 抽 <code>runAiTask</code>。</li>
+        <li>main.ts：选择对话框取路径 7 处（336、958、1004、1109、1134、1234、1292）→ <code>pickPath</code>；「界面目录存在才用否则退 exports」两遍（974-984、1020-1029）；load-macro 与 read-macro 重复（346-356 / 403-406）；save-macro 与 persist-macro 写旁车重复（323-327 / 375-379）；311 行手写文件名消毒正则未用已引入的 <code>sanitizeFilename</code>；on-failure 钩子参数拼两遍（624-637 / 644-657）。</li>
+        <li>三个 JSONL 索引类写盘骨架逐字相同：<code>timeline-recorder.ts:161-177</code>、<code>record-body-index.ts:114-130</code>、<code>js-hook-index.ts:82-98</code> → 抽公共写入类（可与第 9 条一起做）。</li>
+        <li>macro-runner：POST 体改写两份（1034-1054 / 1303-1322）→ <code>computeRewrittenBody</code>；「按网址匹配再比 method」4 次（2255-2260、2317-2322、2329-2335、2359-2362）→ <code>matchRuleWithMethod</code>；三个落盘函数各自懒建目录（1766、1788、1915）→ <code>ensureDumpsDir</code>；<code>cssAttrEscape</code>（3112）与 <code>selector-generator.ts:275 escapeAttrValue</code> 相同；表达式语法检查 3 处（1459、1511、extractor 474-494）。</li>
+    </ul>
+</div>
+
+<div class="item">
+    <h3>18. 配置与存储</h3>
+    <ul>
+        <li>3 个配置加载器未用 <code>loadJsonConfig</code> 骨架：<code>merge-config.ts:206-236</code>、<code>bank-integrate-config.ts:160-206</code>、<code>browser-config-store.ts:53-86</code>（json-config.ts:17 注释自称「照 bank-integrate」，bank-integrate 自己却没迁）；<code>request-rules-store.ts:773-781</code> 同样没用。</li>
+        <li><code>request-rules-store.ts</code>：各 normalize 开头同一段「非对象或无 urlPattern 丢弃」（508、546、570、618、637、659）；<code>loadRequestRules</code> 783-814 八段同样的数组过滤；546-567 请求头归一化是 508-527 响应头版的子集。约可省 100 行。</li>
+        <li>归一化小工具 <code>str</code> 两份：<code>watch-task-store.ts:54-58</code>、<code>hooks-config.ts:8</code>。</li>
+        <li>文件名消毒 3 份（<code>watch-download.ts:73-80</code>、<code>template-util.ts:54</code>、main.ts:311）；重名加后缀 2 份且格式不一（<code>watch-download.ts:85-93</code> 用 <code>-1</code>，<code>download-manager.ts:82-92</code> 用 <code> (1)</code>）；UTF-8 优先 GBK 兜底解码 2 份（<code>merge-zip-excel.ts:41</code>、<code>subprocess-bridge.ts:40</code>）。</li>
+    </ul>
+</div>
+
+<div class="item">
+    <h3>19. 自检脚本</h3>
+    <ul>
+        <li>63 个脚本各写一套 pass/fail 计数；26 份相同 <code>assert(cond, msg)</code> + 11 份 <code>check(cond, label)</code>。</li>
+        <li>「启动 Chrome + 轮询 /json/version」约 20 行逐字相同：<code>verify-passive-watcher.mjs:76-98</code>、<code>verify-watch-empty.mjs:66-88</code>、<code>verify-watch-multi.mjs:105-125</code>、<code>verify-window-pool.mjs:290-310</code>。</li>
+        <li>14 个脚本写死 Windows Chrome 路径，Mac 跑不了；端口写死，<code>verify-watch-empty</code> 与 <code>verify-window-pool</code> 共用 39993/39994 不能同跑。</li>
+        <li>建议抽 <code>scripts/lib/{assert,chrome,server}.mjs</code>，端口用 <code>listen(0)</code>。</li>
+    </ul>
+</div>
+
+<h2>五、结构</h2>
+
+<div class="item">
+    <h3>20. renderer.ts（6169 行）拆分建议</h3>
+    <p>types 1-341 · dom-refs/state 342-430 · history-marks 431-556 · log 557-602 · steps-view 603-1121 · steps-menu 1122-1566 · run-pause 1567-1899 · macro-io 1900-2108 + 2812-3083 · list-action-editor 2109-2811 · replay-hooks 3084-3159 · plugins 3181-3251 + 4050-4301 · watch-panel 3252-3770 · config-center 3771-4049 · macro-lib 4302-4501 · browser-config 4502-4712 · ai-extract 4713-4958 + 5554-5721 · selector-fix 4959-5168 + 5273-5553 · batch-mark 5169-5272 · webview-events 5722-5819 · layout 5820-6131 · main 6133-6169</p>
+    <p class="note">注意：HTML 以 <code>type="module"</code> 直接加载 renderer.js，tsc 不补后缀，模块间 import 必须手写 <code>.js</code>；<code>verify-watch-ipc.mjs:12</code> 只读 renderer.ts 一个文件，拆后要改读整个 <code>src/renderer/</code>。</p>
+</div>
+
+<div class="item">
+    <h3>21. macro-runner.ts（3124 行）拆分建议</h3>
+    <ul>
+        <li>browser-launcher（带 dispose）：180-218、502-600、893-922、拆机 833-880</li>
+        <li>session-inject（反检测 + cookie/localStorage 注入）：606-668</li>
+        <li>page-tracker（活动页与弹窗）：450-500、674-691</li>
+        <li>翻页上下文组装 721-770 → 挪进 extractor</li>
+        <li>replay-route（改写/响应改写/阻断）：932-1098、1204-1388</li>
+        <li>replay-resender（重发与变量捕获）：1105-1165、1445-1720、2458-2603</li>
+        <li>replay-cdp-capture（CDP 落盘与记录）：1394-1438、1726-1817、1980-2451</li>
+        <li>replay-js-hook：1819-1978</li>
+        <li>step-executor（出错策略 + 各步骤处理）：2605-3114</li>
+        <li>拆完 <code>run()</code> 只做编排，约 150 行；类字段 257-370 随模块分走。</li>
+    </ul>
+</div>
+
+<div class="item">
+    <h3>22. main.ts 的 registerIpc 一个函数约 1000 行（305-1303），装 49 个 handler</h3>
+    <p><span class="label">建议</span>按领域拆 <code>ipc/macro</code>、<code>ipc/run</code>（415-665，含暂停与挂起放行）、<code>ipc/watch</code>（691-938）、<code>ipc/config-center</code>、<code>ipc/ai</code>、<code>ipc/browser</code>，路径常量单独抽出。纯搬家，风险小。</p>
+</div>
+
+<div class="item">
+    <h3>23. 渲染层手抄一份 IPC 类型</h3>
+    <p><span class="label">位置</span><code>renderer.ts:179-326</code> 与 <code>preload.ts</code> 重复，只靠 verify-watch-ipc 文本比对兜底</p>
+    <p><span class="label">建议</span>抽 <code>src/shared/ipc-types.d.ts</code>，两边 <code>import type</code>（.d.ts 不受 rootDir 限制）。</p>
+</div>
+
+<div class="item">
+    <h3>24. 没有统一测试入口，CI 不跑自检</h3>
+    <p><span class="label">位置</span><code>package.json:7-14</code> 无 <code>test</code>；<code>build-win.yml</code> / <code>build-mac.yml</code> 只装依赖与打包</p>
+    <p><span class="label">建议</span>加 <code>npm test</code>：先 build，再按「离线 / 需网络 / 需真机」分组跑；CI 至少跑离线组。</p>
+</div>
+
+<div class="item">
+    <h3>25. index.html 内联 2885 行 CSS</h3>
+    <p><span class="label">位置</span><code>src/renderer/index.html:6-2891</code>；<code>copy-assets.mjs</code> 已支持拷 .css → 抽成 <code>styles.css</code>。</p>
+</div>
+
+<h2>附：查过、不需要优化的</h2>
+<p class="note">row-diff 按键分组线性比对，O(n)；调度器只挂一个 setTimeout 按最早到点重排，不是轮询；窗口池置换只扫一遍窗口；hooks-*、http-out、json-config（除写盘外）、template-util、logger、runtime-client、webview-preload 未见值得改处；ai-executor 两后端分得合理。</p>
+</main>
+</body>
+</html>
