@@ -70,6 +70,7 @@ const GROUPS = {
         'verify-error-screenshot',
         'verify-external-browser-replay',
         'verify-form-json-append-replay',
+        'verify-hold-checks',
         'verify-hotreload',
         'verify-js-hook',
         'verify-jshook-gate',

@@ -134,6 +134,7 @@
     <dt><code>verify-response-body-replay</code></dt><dd>真实响应体整体替换 / 改 status、mock 不打后端直接 fulfill、后端零命中。</dd>
     <dt><code>verify-block-intercept</code></dt><dd>硬阻断 + 同一 URL 请求头门控:带标记头才拦、不带放行。</dd>
     <dt><code>verify-block-hold</code></dt><dd>mode:hold 挂起放行:离线归一化 mode 白名单 + E2E continue 到达 / abort 不到达 / 决定前确被挂起。</dd>
+    <dt><code>verify-hold-checks.mjs</code><span class="tag">离线</span></dt><dd>挂起请求列表勾选不被清掉(界面层):无头浏览器经本机服务加载 <code>dist/renderer</code>、主进程侧换成假 electronAPI,真点勾选框与按钮——新请求到达 / 单条阻断 / 顺序放行途中 / 中途停止后接着放,已勾的都还在;全选框跟随实际勾选;回放结束清空。</dd>
     <dt><code>verify-record-body</code></dt><dd>record.saveBodies:请求体 + 响应体落盘、二进制逐字节保真、req/res 按 requestId 配对、后缀推断/显式覆盖、独立于 enabled、networkId 与时间线精确 join。</dd>
     <dt><code>verify-record-network</code> / <code>verify-timeline-replay</code></dt><dd>record 走 CDP Network:全站覆盖 + <code>loadingFailed</code> 记失败 + 响应头即写。</dd>
     <dt><code>verify-form-json-append-replay</code></dt><dd>嵌套追加回放端:服务端实收 9.1 有 2 元素、其余字段不动;并确证 saveBodies 落盘抓的是改写前的体(仍 1 元素)——故不能拿落盘验证 rules 是否生效。</dd>

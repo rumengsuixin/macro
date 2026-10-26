@@ -1616,8 +1616,23 @@ function syncPauseOverlay(): void {
     pauseOverlay.classList.toggle('show', pauseOn || holdOn);
 }
 
-/** 渲染被挂起请求列表:每条一行(勾选框 + 来源徽标 + 方法徽标 + URL + 继续/阻断按钮),命令式重建 */
+/** 全选框跟随实际勾选:有行且每行都勾着才算全选 */
+function syncHoldSelectAll(): void {
+    const boxes = holdListEl.querySelectorAll<HTMLInputElement>('input[type="checkbox"][data-hold-id]');
+    holdSelectAll.checked = boxes.length > 0 && Array.from(boxes).every((b) => b.checked);
+}
+
+/**
+ * 渲染被挂起请求列表:每条一行(勾选框 + 来源徽标 + 方法徽标 + URL + 继续/阻断按钮),命令式重建。
+ * 新请求到达 / 单条处置 / 顺序放行每放一条都会重建,故先按 holdId 记下已勾的行、重建后勾回去——
+ * 否则用户勾到一半就被清空,点「阻断选中」时什么也没发生。新到的行默认不勾。
+ */
 function renderHoldList(): void {
+    const checkedIds = new Set(
+        Array.from(
+            holdListEl.querySelectorAll<HTMLInputElement>('input[type="checkbox"][data-hold-id]:checked')
+        ).map((b) => Number(b.dataset.holdId))
+    );
     holdListEl.innerHTML = '';
     for (const info of heldRequests.values()) {
         const row = document.createElement('div');
@@ -1628,6 +1643,8 @@ function renderHoldList(): void {
         cb.type = 'checkbox';
         cb.className = 'hold-check';
         cb.dataset.holdId = String(info.holdId);
+        cb.checked = checkedIds.has(info.holdId);
+        cb.addEventListener('change', syncHoldSelectAll);
 
         // 来源徽标:区分「工具重发」与「真实请求」
         const source = document.createElement('span');
@@ -1674,7 +1691,7 @@ function renderHoldList(): void {
         row.append(cb, source, method, url, actions);
         holdListEl.appendChild(row);
     }
-    holdSelectAll.checked = false; // 列表重建后重置全选态(新行默认未勾)
+    syncHoldSelectAll(); // 新到的未勾行会让全选回到未勾;剩下的全勾着则保持全选
 }
 
 /**

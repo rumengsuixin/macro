@@ -104,7 +104,7 @@
 </div>
 
 <div class="item bug">
-    <h3>4. 挂起请求列表全量重画，用户的勾选被清掉</h3>
+    <h3>4. 挂起请求列表全量重画，用户的勾选被清掉<span class="tag">✅ 2026-10-26 已修复,自检 verify-hold-checks</span></h3>
     <p><span class="label">位置</span><code>src/renderer/renderer.ts:1621-1683</code>（1683 复位全选框）；触发点 1806（新请求到达）、1758（顺序放行每放一条）</p>
     <p><span class="label">建议</span>按 holdId 只增删对应那一行，保留其它行的勾选。</p>
 </div>
