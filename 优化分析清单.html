@@ -144,6 +144,7 @@
 
 <div class="item">
     <h3>9. 主进程同步写盘，会卡界面<span class="tag">收益中 / 风险中</span></h3>
+    <p><span class="label">实测</span>实测（2026-10-26）：同步写 50MB 卡 0.15 秒、200MB 卡 0.5 秒；逐行追加 2000 行总共 0.4 秒、分散在整轮回放里，感觉不到。结论：只有大请求体 / 响应体落盘（macro-runner 三处）与监听大文件下载（watch-download）值得改，逐行追加的几处不改。卡的表现是主进程相关的都晚一拍（日志、停止按钮、被拦请求放行），窗口本身照常重绘。</p>
     <p><span class="label">位置</span><code>timeline-recorder.ts:170</code>、<code>record-body-index.ts:123</code>、<code>js-hook-index.ts:91</code>（每条 <code>appendFileSync</code>）；<code>macro-runner.ts:1775、1806、1924</code>（整个请求/响应体 <code>writeFileSync</code>）；<code>watch-download.ts:112</code>、<code>watch-task.ts:302</code></p>
     <p><span class="label">现状</span>回放与监听都跑在 Electron 主进程（<code>main.ts:496</code>），大体积写盘会卡住 IPC 和界面。</p>
     <p><span class="label">建议</span>追加写入流 / <code>fs.promises</code>。注意回放结束要等缓冲写完，否则丢最后几行。</p>
@@ -158,6 +159,7 @@
 
 <div class="item">
     <h3>11. 录制时每多一步整表重画 + 整体序列化<span class="tag">收益中 / 风险中</span></h3>
+    <p><span class="label">实测</span>实测（2026-10-26）：整体序列化 100 步每次 0.1 毫秒、1000 步每次 1.7 毫秒，从头录到 1000 步累计不到 1 秒；撤销栈 100 份快照在 1000 步时约 27MB。结论：几十步的宏感觉不到，只有一次录几百上千步才可能察觉，影响比原先估的小。</p>
     <p><span class="label">位置</span><code>renderer.ts:1553</code>（addStep）→ 1062（renderSteps 清空重建）→ 500（captureHistoryOnRender 整体 <code>JSON.stringify</code>）</p>
     <p><span class="label">现状</span>录 n 步总开销 O(n²)，滚动步骤多时明显。</p>
     <p><span class="label">建议</span>末尾 URL 组增量追加一行，或 requestAnimationFrame 合并重绘。撤销粒度、URL 分组、连续滚动折叠的末组需重算。</p>
@@ -165,6 +167,7 @@
 
 <div class="item">
     <h3>12. 「提取规则」输入框无防抖，每键解析三遍<span class="tag">收益中 / 风险小</span></h3>
+    <p><span class="label">实测</span>实测（2026-10-26）：解析几 KB 规则 3 遍不到 1 毫秒，打字不卡（原先「收益中」高估）。真正能感觉到的是：list-action 模式下规则一变成合法 JSON 就整块重建动作编辑器，用户手动展开的「动作级筛选」折叠区会被收起（<code>renderGateEditor</code> 按有无条件决定展开）。修法补充：内容未变不重建、重建时保留折叠区展开状态。</p>
     <p><span class="label">位置</span><code>renderer.ts:2802</code>；<code>parseValidListRules</code> 调两次（2177、2152）+ <code>parseListActionRules</code> 一次；list-action 模式还整块重建动作编辑器（2768）</p>
     <p><span class="label">建议</span>只解析一次传下去 + 150ms 防抖。</p>
 </div>
