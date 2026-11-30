@@ -36,3 +36,8 @@ Thumbs.db
 
 # 自检输出(npm test)
 test-results/
+
+# agent工具集
+.claude/skills/oa-board/
+.claude/skills/superpowers/
+.superpowers/
