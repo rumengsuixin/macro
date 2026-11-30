@@ -18,6 +18,11 @@
         { "type": "assert", "name": "卡片状态变成 done", "check": "attrEquals", "selector": "[data-test=\"col-done\"] [data-test=\"card\"]", "attr": "data-state", "value": "done" },
         { "type": "drag", "selector": "[data-test=\"select-area\"]", "from": { "x": 20, "y": 20 }, "to": { "x": 220, "y": 120 }, "steps": 25 },
         { "type": "assert", "name": "框出 200x100 的范围", "check": "textMatches", "selector": "[data-test=\"select-info\"]", "value": "^已框选 200x100" },
+        { "type": "upload", "selector": "[data-test=\"file-input\"]", "files": ["upload/验收附件.txt", "upload/截图示例.png"] },
+        { "type": "assert", "name": "列出两个文件", "check": "count", "selector": "[data-test=\"file-item\"]", "count": 2 },
+        { "type": "assert", "name": "第一个是验收附件", "check": "textEquals", "selector": "[data-test=\"file-item\"]:first-child [data-test=\"file-name\"]", "value": "验收附件.txt" },
+        { "type": "upload", "trigger": "[data-test=\"pick-file\"]", "files": ["upload/截图示例.png"] },
+        { "type": "assert", "name": "弹框上传后只剩一个文件", "check": "textEquals", "selector": "[data-test=\"file-list\"]", "value": "截图示例.png · 70 字节" },
         { "type": "assert", "name": "还在看板页", "check": "urlContains", "value": "127.0.0.1:8894" }
     ]
 }

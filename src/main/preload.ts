@@ -133,6 +133,8 @@ const api = {
 
     /** 弹目录框选择独立工具输出目录,返回路径或 null(取消) */
     chooseOutputDir: (): Promise<string | null> => ipcRenderer.invoke('choose-output-dir'),
+    /** 上传步骤表单:弹框多选要上传的文件,返回绝对路径(取消为空数组) */
+    pickUploadFiles: (): Promise<string[]> => ipcRenderer.invoke('pick-upload-files'),
 
     /** 用系统文件管理器打开独立工具输出目录(空/失效则打开默认 exports) */
     openOutputDir: (dir: string): Promise<string> => ipcRenderer.invoke('open-output-dir', dir),

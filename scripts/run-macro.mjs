@@ -74,6 +74,8 @@ if (!macro || !Array.isArray(macro.steps)) {
     console.error('宏文件格式不对:缺少 steps 数组。');
     process.exit(2);
 }
+// 上传步骤的相对路径按宏文件所在目录解析(宏里写了相对的 baseDir 也以宏文件目录为基准)
+macro.baseDir = path.resolve(path.dirname(path.resolve(macroFile)), macro.baseDir ?? '.');
 if (opts.continueOnFail) {
     macro.assertOnFail = 'continue';
 }

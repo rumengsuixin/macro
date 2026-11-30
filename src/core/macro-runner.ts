@@ -26,6 +26,7 @@ import type {
     AssertResult,
     AssertOnFail,
     SessionStep,
+    UploadStep,
     RunResult,
     RunError,
     ExtractRow,
@@ -288,6 +289,8 @@ export class MacroRunner {
     private readonly extraContexts = new Set<BrowserContext>();
     /** 持久化目录模式下没有 Browser 对象可开新 context,为额外会话单独起的浏览器;用完即关 */
     private sessionBrowser: Browser | null = null;
+    /** 本次回放上传步骤解析相对路径的基准目录(取自 macro.baseDir,缺省当前工作目录) */
+    private uploadBaseDir = process.cwd();
 
     // --- 请求改写/记录的运行期热更新状态(main 侧 fs.watchFile 改动即经 updateRequestRules 推入) ---
     /** 改写 route handler:只建一次,注册/注销都用同一引用 */
@@ -473,6 +476,7 @@ export class MacroRunner {
     /** 回放整个宏 */
     async run(macro: Macro): Promise<RunResult> {
         logInfo(`开始回放宏「${macro.name}」,共 ${macro.steps.length} 个步骤。`);
+        this.uploadBaseDir = path.resolve(macro.baseDir ? macro.baseDir : '.');
 
         let browser: Browser | null = null;
         let context: BrowserContext | null = null;
@@ -2905,6 +2909,9 @@ export class MacroRunner {
             case 'drag':
                 await this.handleDrag(page, step);
                 break;
+            case 'upload':
+                await this.handleUpload(page, step, stepIndex);
+                break;
             case 'assert': {
                 // 正常回放走 run() 主循环里的 runAssert;只有被标成翻页动作时才会走到这里
                 const r = await this.runAssert(page, step, stepIndex, '');
@@ -3356,6 +3363,58 @@ export class MacroRunner {
     }
 
     /**
+     * 上传文件:先把每个路径解析成绝对路径并确认文件存在(缺一个就整步失败,报出是哪个),
+     * 再按写法交给页面:给了 trigger 就等选文件框弹出后 setFiles,否则对 selector 指向的 file input 直接 setInputFiles。
+     */
+    private async handleUpload(page: Page, step: UploadStep, stepIndex: number): Promise<void> {
+        const timeout = this.stepTimeout('upload', step.timeout);
+        const list = Array.isArray(step.files) ? step.files.filter((f) => typeof f === 'string' && f.trim()) : [];
+        if (list.length === 0) {
+            throw new Error('上传失败:没有指定要上传的文件(files 为空)。');
+        }
+        const paths = list.map((f) => {
+            const raw = f.trim();
+            const abs = path.isAbsolute(raw) ? raw : path.resolve(this.uploadBaseDir, raw);
+            let ok = false;
+            try {
+                ok = fs.statSync(abs).isFile();
+            } catch {
+                ok = false;
+            }
+            if (!ok) {
+                throw new Error(
+                    `上传失败:找不到文件「${raw}」` + (abs !== raw ? `(解析为 ${abs})` : '') + '。'
+                );
+            }
+            return abs;
+        });
+        const where = step.trigger ? `点击 ${step.trigger} 弹出的选文件框` : (step.selector ?? '');
+        logInfo(`${stepIndex >= 0 ? `第 ${stepIndex + 1} 步:` : ''}上传 ${paths.length} 个文件到 ${where}:${paths.join('、')}`);
+        if (step.trigger) {
+            // 先挂 filechooser 监听再点,避免点击后框已弹出才开始等
+            const chooserPromise = page.waitForEvent('filechooser', { timeout });
+            chooserPromise.catch(() => undefined); // 点击失败时这条等待的超时不要变成未处理的拒绝
+            const btn = await this.waitFirstVisible(page, step.trigger, timeout);
+            await btn.click({ timeout });
+            let chooser;
+            try {
+                chooser = await chooserPromise;
+            } catch {
+                throw new Error(`上传失败:点击 ${step.trigger} 后等了 ${timeout} 毫秒,没有弹出选文件框。`);
+            }
+            await chooser.setFiles(paths, { timeout });
+            return;
+        }
+        if (!step.selector || !step.selector.trim()) {
+            throw new Error('上传失败:要给文件输入框的选择器 selector,或给弹出选文件框的按钮 trigger。');
+        }
+        // 文件输入框常是隐藏的:只等它在 DOM 里,不要求可见
+        const input = page.locator(step.selector).first();
+        await input.waitFor({ state: 'attached', timeout });
+        await input.setInputFiles(paths, { timeout });
+    }
+
+    /**
      * 执行一条检查:超时内每 200 毫秒查一次,满足就过;到时不满足判失败并截图到 errors/。
      * 不抛检查失败(由调用方按 onFail 决定停不停),只在用户停止时抛。
      */
@@ -3515,6 +3574,12 @@ function describeStep(step: Step): string {
             return `检查${step.name ? '「' + step.name + '」' : ''}:${describeExpected(step)}`;
         case 'session':
             return `切换到会话「${step.name}」`;
+        case 'upload': {
+            const n = Array.isArray(step.files) ? step.files.length : 0;
+            return step.trigger
+                ? `上传 ${n} 个文件到 点击 ${step.trigger} 弹出的选文件框`
+                : `上传 ${n} 个文件到 ${step.selector ?? ''}`;
+        }
         default:
             return '未知步骤';
     }

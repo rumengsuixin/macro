@@ -96,6 +96,7 @@ const GROUPS = {
         'verify-response-trigger-replay',
         'verify-resume',
         'verify-timeline-replay',
+        'verify-upload-step',
     ],
     chrome: [
         'verify-passive-watcher',

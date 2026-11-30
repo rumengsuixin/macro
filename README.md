@@ -136,10 +136,11 @@ npm start        # 直接用已编译产物启动(需先 build)
 | `drag` | `selector`, `target?`, `from?`, `to?`, `steps?` | 拖动:元素 A→元素 B,或在元素内从 `from` 拖到 `to`(坐标相对元素左上角),分 `steps` 步移动(缺省 20) |
 | `assert` | `check`, `selector?`, `value?`, … | 检查:不满足就判这次回放失败,详见下方「网页功能自动验收」 |
 | `session` | `name`, `url?` | 切换会话:之后的步骤在名为 `name` 的独立会话(各自的 cookie / localStorage)里执行 |
+| `upload` | `files`, `selector?`, `trigger?`, `timeout?` | 上传文件:`selector` 指向 `<input type="file">`(隐藏的也行)直接设文件;或给 `trigger`,点它弹出选文件框后交给框。相对路径按宏的 `baseDir` 解析 |
 
-### 网页功能自动验收(hover / drag / assert / session)
+### 网页功能自动验收(hover / drag / assert / session / upload)
 
-这四种步骤录制端不会自动录下,在步骤列表里**右键任意步骤 →「在此后添加悬停 / 拖动 / 检查 / 切换会话…」**手工添加,已有的右键 →「修改此步骤」;选择器框旁的 🎯 可直接在页面上点选(优先生成 `data-testid / data-test / data-qa …` 这类 `[data-*="…"]` 选择器)。选择器写法与其它步骤相同:CSS、`xpath=…`、Playwright 写法都行。
+这几种步骤录制端不会自动录下,在步骤列表里**右键任意步骤 →「在此后添加悬停 / 拖动 / 检查 / 切换会话…」**手工添加,已有的右键 →「修改此步骤」;选择器框旁的 🎯 可直接在页面上点选(优先生成 `data-testid / data-test / data-qa …` 这类 `[data-*="…"]` 选择器)。选择器写法与其它步骤相同:CSS、`xpath=…`、Playwright 写法都行。
 
 **检查(assert)** 的 `check` 取值:
 
@@ -155,6 +156,7 @@ npm start        # 直接用已编译产物启动(需先 build)
 - **超时**:超时内每 200 毫秒查一次,满足就过;`timeout` 单独设,缺省取回放档 `stepTimeoutMs.assert`,再缺省 5000 毫秒。
 - **失败处置**:缺省停下回放;宏顶层 `"assertOnFail": "continue"` 改为记录失败继续跑;单步 `onFail` 优先。检查不受回放档出错策略(跳过/重试)影响。
 - **报告**:失败时截图存 `errors/assert-fail-*.png`;回放结果带 `verdict`(`pass` / `fail`)和 `assertions`(每条的第几步、期望、实际、截图)。有检查失败即 `fail`,哪怕回放跑完了。
+- **上传**:`files` 写一个或多个路径;绝对路径照用,相对路径按宏顶层 `baseDir` 解析——命令行 `run-macro.mjs` 与桌面程序回放已保存的宏时,没写 `baseDir` 就按宏文件所在目录(写了相对目录也以宏文件目录为基准),否则按当前工作目录。文件不存在时这一步失败并报出是哪个文件。和其它步骤一样受回放档的超时(`stepTimeoutMs.upload`)与出错策略约束。表单里 📁 可从本机多选文件。
 - **会话**:回放开始时所在的会话叫 `default`(带录制时注入的登录态);第一次切到新名字时新建一个干净的会话,可以来回切。请求拦截 / JS Hook 只作用于 `default` 会话。
 
 **命令行回放**(先 `npm run build`):
@@ -165,7 +167,7 @@ node scripts/run-macro.mjs examples/demo-acceptance.json --headless --report tes
 echo $?                                            # 0 = 通过,1 = 失败,2 = 用法错误
 ```
 
-可选 `--continue-on-fail`(检查失败也跑完)、`--timeout <毫秒>`、`--errors-dir <目录>`。输出最后一行固定是「验收结果:通过 / 失败」;`--report` 写出含每条检查结果的 JSON。示例宏:`examples/demo-acceptance.json`(悬停出菜单 → 点菜单项 → 拖动 → 检查文字和个数)、`examples/demo-two-sessions.json`(A 发起、B 审批、A 看结果)。
+可选 `--continue-on-fail`(检查失败也跑完)、`--timeout <毫秒>`、`--errors-dir <目录>`。输出最后一行固定是「验收结果:通过 / 失败」;`--report` 写出含每条检查结果的 JSON。示例宏:`examples/demo-acceptance.json`(悬停出菜单 → 点菜单项 → 拖动 → 上传附件 → 检查文字和个数,附件在 `examples/upload/`)、`examples/demo-two-sessions.json`(A 发起、B 审批、A 看结果)。
 
 ### 人工介入暂停(pause)
 

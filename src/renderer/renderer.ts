@@ -16,6 +16,8 @@ interface Macro {
     postProcess?: Array<{ type: string; options?: Record<string, unknown> }>;
     /** 检查失败的默认处置:stop(缺省)/ continue(记录失败继续跑) */
     assertOnFail?: 'stop' | 'continue';
+    /** 上传步骤相对路径的基准目录 */
+    baseDir?: string;
 }
 
 interface LogMessage {
@@ -215,6 +217,7 @@ interface ElectronAPI {
     listPlugins(): Promise<PostProcessorManifest[]>;
     runPlugin(type: string, outputDir?: string): Promise<{ canceled?: boolean; results?: PostProcessResult[] }>;
     chooseOutputDir(): Promise<string | null>;
+    pickUploadFiles(): Promise<string[]>;
     openOutputDir(dir: string): Promise<string>;
     getExportsDir(): Promise<string>;
     onLog(cb: (msg: LogMessage) => void): void;
@@ -431,6 +434,8 @@ let recording = false;
 let steps: Step[] = [];
 /** 当前宏的「检查失败默认处置」(宏级 assertOnFail);缺省 = 停下回放 */
 let macroAssertOnFail: 'stop' | 'continue' | undefined;
+/** 当前宏的上传基准目录(宏级 baseDir);界面不编辑它,只负责原样保留 */
+let macroBaseDir: string | undefined;
 let lastRows: Record<string, string>[] = [];
 // 当前宏文件路径(加载 / 首次手动保存后记住):实时自动保存(宏 + 旁车)写回此文件;null 表示尚无路径(新录未存),不自动保存
 let currentMacroPath: string | null = null;
@@ -713,6 +718,8 @@ function stepIcon(step: Step): string {
             return '✅';
         case 'session':
             return '👥';
+        case 'upload':
+            return '📎';
         default:
             return '•';
     }
@@ -763,6 +770,12 @@ function describeStep(step: Step): string {
         }
         case 'session':
             return `切换到会话「${typeof s.name === 'string' && s.name ? s.name : 'default'}」`;
+        case 'upload': {
+            const n = Array.isArray(s.files) ? s.files.length : 0;
+            return typeof s.trigger === 'string' && s.trigger
+                ? `点「${shortSel(s.trigger)}」上传 ${n} 个文件`
+                : `上传 ${n} 个文件到${targetLabel(step)}`;
+        }
         default:
             return step.type;
     }
@@ -798,6 +811,7 @@ function stepRawDetail(step: Step): string {
         case 'drag':
         case 'assert':
         case 'session':
+        case 'upload':
             return JSON.stringify(stripInternal(step));
         default:
             return '';
@@ -825,6 +839,8 @@ function stepHelp(step: Step): string {
             return '在时限内反复检查页面是否符合期望;不符合就判这次回放失败(或按设置记下来继续跑),并截图到 errors/。';
         case 'session':
             return '之后的步骤在这个会话里执行。每个会话有自己的登录状态(cookie / localStorage),互不影响,可来回切。';
+        case 'upload':
+            return '把本地文件交给页面的选文件框:直接设给(可隐藏的)文件输入框,或点按钮弹出选文件框后交给它。相对路径按宏文件所在目录。';
         default:
             return '';
     }
@@ -1293,6 +1309,9 @@ function showStepContextMenu(x: number, y: number, index: number): void {
     menu.appendChild(makeMenuItem('👥', '在此后切换会话(账号)…', () => {
         openStepForm(x, y, 'session', {}, (built) => insertBuiltStep(insertAt, built));
     }));
+    menu.appendChild(makeMenuItem('📎', '在此后添加上传文件…', () => {
+        openStepForm(x, y, 'upload', {}, (built) => insertBuiltStep(insertAt, built));
+    }));
     // fill 步骤:就地修改要填写的文本内容(无需重录/改 JSON)
     if (step.type === 'fill') {
         menu.appendChild(makeMenuItem('✏️', '修改填写内容', () => {
@@ -1541,7 +1560,7 @@ function showFillValueInput(menu: HTMLDivElement, index: number): void {
 
 // ===== 验收类步骤(悬停 / 拖动 / 检查 / 切换会话)的手工添加与修改 =====
 
-const ACCEPTANCE_TYPES = ['hover', 'drag', 'assert', 'session'];
+const ACCEPTANCE_TYPES = ['hover', 'drag', 'assert', 'session', 'upload'];
 
 /** 表单值:文本框 / 下拉为字符串,勾选框为布尔 */
 type FormVals = Record<string, unknown>;
@@ -1549,7 +1568,9 @@ type FormVals = Record<string, unknown>;
 interface StepFormField {
     key: string;
     label: string;
-    kind: 'text' | 'number' | 'select' | 'checkbox';
+    kind: 'text' | 'number' | 'select' | 'checkbox' | 'textarea';
+    /** 多行文本旁带「📁 选文件」按钮,选中的绝对路径一行一个追加进去 */
+    filePick?: boolean;
     options?: Array<[string, string]>;
     placeholder?: string;
     /** 带「🎯 点选」按钮:在页面上点元素填入选择器 */
@@ -1829,6 +1850,73 @@ function stepFormSpec(type: string): StepFormSpec | null {
                 },
             };
         }
+        case 'upload': {
+            const viaTrigger = (v: FormVals): boolean => fv(v, 'mode') === 'trigger';
+            return {
+                title: '📎 上传文件',
+                fields: [
+                    {
+                        key: 'mode',
+                        label: '上传方式',
+                        kind: 'select',
+                        options: [
+                            ['input', '直接设给文件输入框(可隐藏)'],
+                            ['trigger', '点按钮弹出选文件框'],
+                        ],
+                    },
+                    {
+                        key: 'selector',
+                        label: '文件输入框',
+                        kind: 'text',
+                        placeholder: '如 input[type=file]',
+                        showIf: (v) => !viaTrigger(v),
+                    },
+                    {
+                        key: 'trigger',
+                        label: '会弹框的按钮',
+                        kind: 'text',
+                        pick: true,
+                        showIf: viaTrigger,
+                    },
+                    {
+                        key: 'files',
+                        label: '文件(一行一个)',
+                        kind: 'textarea',
+                        filePick: true,
+                        placeholder: '绝对路径,或相对宏文件所在目录',
+                    },
+                    timeoutField,
+                ],
+                toForm: (st) => ({
+                    ...st,
+                    mode: typeof st.trigger === 'string' && st.trigger ? 'trigger' : 'input',
+                    files: Array.isArray(st.files) ? (st.files as unknown[]).filter((f) => typeof f === 'string').join('\n') : '',
+                }),
+                build: (v) => {
+                    const files = (typeof v.files === 'string' ? v.files : '')
+                        .split(/\r?\n/)
+                        .map((l) => l.trim())
+                        .filter(Boolean);
+                    if (files.length === 0) return '请至少填一个要上传的文件。';
+                    const step: Step = { type: 'upload', files };
+                    if (viaTrigger(v)) {
+                        const trigger = fv(v, 'trigger');
+                        if (!trigger) return '请填点了会弹出选文件框的按钮选择器。';
+                        step.trigger = trigger;
+                    } else {
+                        const selector = fv(v, 'selector');
+                        if (!selector) return '请填文件输入框的选择器。';
+                        step.selector = selector;
+                    }
+                    const timeout = fnum(v, 'timeout');
+                    if (timeout !== undefined) {
+                        if (!(timeout > 0)) return '超时要是大于 0 的数字。';
+                        step.timeout = Math.floor(timeout);
+                    }
+                    return step;
+                },
+            };
+        }
         case 'session':
             return {
                 title: '👥 切换会话(账号)',
@@ -1926,6 +2014,34 @@ function openStepForm(
                 refresh();
             });
             row.appendChild(sel);
+        } else if (field.kind === 'textarea') {
+            row.appendChild(label);
+            const ta = document.createElement('textarea');
+            ta.rows = 3;
+            ta.spellcheck = false; // 文件路径不需要拼写检查的红波浪线
+            const cur = vals[field.key];
+            ta.value = typeof cur === 'string' ? cur : '';
+            if (field.placeholder) ta.placeholder = field.placeholder;
+            ta.addEventListener('input', () => {
+                vals[field.key] = ta.value;
+            });
+            row.appendChild(ta);
+            if (field.filePick) {
+                const fileBtn = document.createElement('button');
+                fileBtn.type = 'button';
+                fileBtn.className = 'step-form-pick';
+                fileBtn.textContent = '📁';
+                fileBtn.title = '从本机选文件(可多选),路径一行一个追加进来';
+                fileBtn.addEventListener('click', async () => {
+                    const picked = await window.electronAPI.pickUploadFiles();
+                    if (picked.length > 0) {
+                        const lines = ta.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                        ta.value = [...lines, ...picked].join('\n');
+                        vals[field.key] = ta.value;
+                    }
+                });
+                row.appendChild(fileBtn);
+            }
         } else {
             row.appendChild(label);
             const input = document.createElement('input');
@@ -2548,6 +2664,9 @@ function buildMacro(): Macro {
     }
     if (macroAssertOnFail) {
         macro.assertOnFail = macroAssertOnFail;
+    }
+    if (macroBaseDir) {
+        macro.baseDir = macroBaseDir;
     }
     return macro;
 }
@@ -3598,6 +3717,7 @@ function applyLoadedMacro(loaded: { macro: Macro; captures: MacroCaptures | null
     nameInput.value = macro.name ?? '';
     macroAssertOnFail =
         macro.assertOnFail === 'continue' || macro.assertOnFail === 'stop' ? macro.assertOnFail : undefined;
+    macroBaseDir = typeof macro.baseDir === 'string' && macro.baseDir ? macro.baseDir : undefined;
     steps = Array.isArray(macro.steps) ? (macro.steps as Step[]) : [];
     collapsedUrlGroups.clear(); // 换宏重置 URL 分组折叠态(集合按 URL 字符串记忆,不随数组替换自动清)
     markedColors.clear(); // 换宏清空标记(relinkCaptures 会重建 cid/对象引用,标记必清)

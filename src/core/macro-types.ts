@@ -16,7 +16,8 @@ export type StepType =
     | 'hover'
     | 'drag'
     | 'assert'
-    | 'session';
+    | 'session'
+    | 'upload';
 
 /** 打开网址 */
 export interface GotoStep {
@@ -250,6 +251,26 @@ export interface SessionStep {
     url?: string;
 }
 
+/**
+ * 上传文件:把本地文件交给页面上的文件选择框(用 Playwright 的 setInputFiles / filechooser.setFiles,不自己拼请求)。
+ * 两种写法:
+ *  - 直传:selector 指向 <input type="file">,隐藏的也行(不要求可见)
+ *  - 弹框:给 trigger(点了会弹出选文件框的按钮),先等 filechooser 再点它,把文件交给弹出的框;此时 selector 可不填
+ * files 里的相对路径按宏的 baseDir 解析,没有 baseDir 按当前工作目录。
+ */
+export interface UploadStep {
+    type: 'upload';
+    /** <input type="file"> 的选择器(直传时必填;命中多个取第一个) */
+    selector?: string;
+    /** 一个或多个文件路径 */
+    files: string[];
+    /** 点了会弹出选文件框的元素;给了就走弹框写法 */
+    trigger?: string;
+    /** 超时(毫秒);缺省取回放档 stepTimeoutMs.upload,再缺省全局超时 */
+    timeout?: number;
+    fingerprint?: ElementFingerprint;
+}
+
 /** 翻页标记:可附加到任意步骤 */
 export interface StepFlags {
     /** 标记为翻页动作:正常回放时跳过;提取翻页时按序执行 */
@@ -283,6 +304,7 @@ export type Step = StepFlags & (
     | DragStep
     | AssertStep
     | SessionStep
+    | UploadStep
 );
 
 /** 人工介入暂停的回调信息 */
@@ -551,6 +573,11 @@ export interface Macro {
     postProcess?: PostProcessSpec[];
     /** 检查(assert)失败的默认处置:stop(缺省)=停下回放;continue=记录失败继续跑。单步 onFail 优先 */
     assertOnFail?: AssertOnFail;
+    /**
+     * 上传步骤里相对文件路径的基准目录。缺省按当前工作目录;
+     * 命令行 run-macro.mjs 与桌面程序回放已保存的宏时,会按宏文件所在目录补上(写了相对目录则相对宏文件目录)。
+     */
+    baseDir?: string;
 }
 
 /** 宏库列表项摘要(扫描 macros/ 目录得到,用于渲染宏库面板) */

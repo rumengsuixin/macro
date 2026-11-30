@@ -31,7 +31,9 @@ function check(cond, label) {
 
 function loadExample(name) {
     const raw = fs.readFileSync(path.join(root, 'examples', name), 'utf-8');
-    return JSON.parse(raw.replaceAll('127.0.0.1:8894', host));
+    const macro = JSON.parse(raw.replaceAll('127.0.0.1:8894', host));
+    macro.baseDir = path.join(root, 'examples'); // 上传步骤的相对路径按宏文件所在目录(同 run-macro.mjs)
+    return macro;
 }
 
 async function run(macro, session) {
@@ -46,7 +48,7 @@ try {
     {
         const r = await run(loadExample('demo-acceptance.json'));
         check(r.ok === true && r.verdict === 'pass', `回放通过(ok=${r.ok},verdict=${r.verdict})`);
-        check(r.assertions.length === 9 && r.assertions.every((a) => a.passed), `9 条检查全部通过(实际 ${r.assertions.length} 条)`);
+        check(r.assertions.length === 12 && r.assertions.every((a) => a.passed), `12 条检查全部通过(实际 ${r.assertions.length} 条)`);
         const sel = r.assertions.find((a) => a.name === '框出 200x100 的范围');
         check(sel && /移动 25 次/.test(sel.actual), `坐标拖动分 25 步移动(${sel?.actual})`);
     }

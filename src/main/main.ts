@@ -561,6 +561,10 @@ function registerIpc(): void {
         const startMs = Date.now();
         void dispatchHooks(hooks, 'on-start', { macroName, status: 'started', startedAt, dataRoot }, hookDeps);
 
+        // 上传步骤的相对路径按宏文件所在目录解析(宏里写了相对的 baseDir 也以宏文件目录为基准);未保存的宏按工作目录
+        if (options?.macroPath) {
+            macro.baseDir = path.resolve(path.dirname(options.macroPath), macro.baseDir ?? '.');
+        }
         try {
             const result = await runner.run(macro);
             // 补抓统计:**成功/失败/被停止都要打**——「已抓的项已存进快照、勾补抓可续上」这条退路
@@ -996,6 +1000,15 @@ function registerIpc(): void {
             return { results };
         }
     );
+
+    // 上传步骤表单的「选文件」:可多选,返回绝对路径列表(取消返回空数组)
+    ipcMain.handle('pick-upload-files', async (): Promise<string[]> => {
+        const result = await dialog.showOpenDialog(mainWindow!, {
+            title: '选择回放时要上传的文件(可多选)',
+            properties: ['openFile', 'multiSelections'],
+        });
+        return result.canceled ? [] : result.filePaths;
+    });
 
     // 弹目录对话框选择独立工具输出目录,返回所选路径或 null(取消)
     ipcMain.handle('choose-output-dir', async (): Promise<string | null> => {

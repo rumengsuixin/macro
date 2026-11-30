@@ -2520,6 +2520,7 @@
         /* 全局 input[type="text"] 是给深色顶栏配的深底浅字,表单里锁回浅底深字(同 .plugin-options 的处置) */
         .step-form .ctx-menu-input input[type="text"],
         .step-form .ctx-menu-input input[type="number"],
+        .step-form .ctx-menu-input textarea,
         .step-form .ctx-menu-input select {
             width: 220px;
             padding: 5px 8px;
@@ -2545,6 +2546,12 @@
         .step-form .ctx-menu-input .step-form-pick {
             align-self: center;
             padding: 4px 7px;
+        }
+
+        .step-form .ctx-menu-input textarea {
+            resize: vertical;
+            font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+            font-size: 12px;
         }
 
         .step-form-err {

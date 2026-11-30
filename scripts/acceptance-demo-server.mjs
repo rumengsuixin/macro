@@ -1,7 +1,8 @@
 // 「网页功能自动验收」陪练页(零依赖)。给 hover / drag / assert / session 四种步骤当靶子:
 //   /          看板页:悬停「更多」才出菜单(菜单挂在 body 下的浮层里)、点菜单项加卡片、
 //                      把卡片拖到「已完成」栏(HTML5 原生拖放)、在框选区里拖出一个范围(只在 mousemove 里算范围,
-//                      只有按下/松开两个点的拖动算不出来)
+//                      只有按下/松开两个点的拖动算不出来)、上传区(隐藏的 file input + 「选择文件」按钮,
+//                      选完列出文件名和大小)
 //   /login?user=xx      以某个账号登录(写 cookie + localStorage),跳到 /tasks
 //   /tasks              审批页:发起人发起申请,审批人批准,双方都能看到状态(状态存在服务器内存里)
 //
@@ -39,7 +40,30 @@ const boardPage = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"
 </div>
 <div class="select-area" data-test="select-area"></div>
 <p data-test="select-info">还没框选</p>
+<div class="upload">
+  <input type="file" multiple hidden data-test="file-input">
+  <button data-test="pick-file">选择文件</button>
+  <ul data-test="file-list"></ul>
+</div>
 <script>
+  // ---- 上传区:文件输入框是隐藏的,点「选择文件」按钮由脚本 input.click() 弹出选文件框;选完列出文件名和大小
+  const fileInput = document.querySelector('[data-test="file-input"]');
+  const fileList = document.querySelector('[data-test="file-list"]');
+  document.querySelector('[data-test="pick-file"]').addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => {
+    fileList.innerHTML = '';
+    for (const f of fileInput.files) {
+      const li = document.createElement('li');
+      li.setAttribute('data-test', 'file-item');
+      li.innerHTML = '<span data-test="file-name"></span> · <span data-test="file-size"></span>';
+      li.querySelector('[data-test="file-name"]').textContent = f.name;
+      const size = li.querySelector('[data-test="file-size"]');
+      size.textContent = f.size + ' 字节';
+      size.setAttribute('data-bytes', String(f.size));
+      fileList.appendChild(li);
+    }
+  });
+
   // ---- 悬停菜单:鼠标移到「更多」上 300ms 后才出现;菜单挂在 body 下(不是按钮的子元素)
   const btn = document.querySelector('[data-test="more-btn"]');
   const menu = document.createElement('div');
