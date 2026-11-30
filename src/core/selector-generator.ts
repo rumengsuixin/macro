@@ -17,8 +17,8 @@ export function generateSelector(el: Element): string {
         return '';
     }
 
-    // 1. data-testid / data-test / data-cy
-    for (const attr of ['data-testid', 'data-test', 'data-cy']) {
+    // 1. 测试专用 data-* 属性(data-testid / data-test-id / data-test / data-qa / data-cy / data-e2e)
+    for (const attr of ['data-testid', 'data-test-id', 'data-test', 'data-qa', 'data-cy', 'data-e2e']) {
         const val = el.getAttribute(attr);
         if (val) {
             const sel = `[${attr}="${escapeAttrValue(val)}"]`;
@@ -207,7 +207,7 @@ function findStableAnchorSelector(el: Element): string | null {
             }
         }
         // data-*
-        for (const attr of ['data-testid', 'data-test', 'data-cy']) {
+        for (const attr of ['data-testid', 'data-test-id', 'data-test', 'data-qa', 'data-cy', 'data-e2e']) {
             const val = node.getAttribute(attr);
             if (val) {
                 const sel = `[${attr}="${escapeAttrValue(val)}"]`;

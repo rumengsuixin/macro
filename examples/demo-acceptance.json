@@ -1,0 +1,23 @@
+{
+    "name": "验收示例-悬停菜单与拖动",
+    "version": 1,
+    "assertOnFail": "stop",
+    "steps": [
+        { "type": "goto", "url": "http://127.0.0.1:8894/" },
+        { "type": "assert", "name": "标题正确", "check": "textEquals", "selector": "[data-test=\"title\"]", "value": "验收陪练 · 看板" },
+        { "type": "assert", "name": "菜单一开始是收起的", "check": "notExists", "selector": "[data-test=\"more-menu\"]" },
+        { "type": "hover", "selector": "[data-test=\"more-btn\"]", "duration": 600 },
+        { "type": "assert", "name": "悬停后出菜单", "check": "exists", "selector": "[data-test=\"more-menu\"]" },
+        { "type": "click", "selector": "[data-test=\"menu-add\"]" },
+        { "type": "hover", "selector": "[data-test=\"more-btn\"]", "duration": 600 },
+        { "type": "click", "selector": "[data-test=\"menu-add\"]" },
+        { "type": "assert", "name": "待办里有两张卡", "check": "count", "selector": "[data-test=\"col-todo\"] [data-test=\"card\"]", "count": 2 },
+        { "type": "drag", "selector": "[data-test=\"col-todo\"] [data-test=\"card\"]", "target": "[data-test=\"col-done\"]" },
+        { "type": "assert", "name": "提示已移到已完成", "check": "textContains", "selector": "[data-test=\"status\"]", "value": "已移到「已完成」" },
+        { "type": "assert", "name": "已完成里有一张卡", "check": "count", "selector": "[data-test=\"col-done\"] [data-test=\"card\"]", "count": 1 },
+        { "type": "assert", "name": "卡片状态变成 done", "check": "attrEquals", "selector": "[data-test=\"col-done\"] [data-test=\"card\"]", "attr": "data-state", "value": "done" },
+        { "type": "drag", "selector": "[data-test=\"select-area\"]", "from": { "x": 20, "y": 20 }, "to": { "x": 220, "y": 120 }, "steps": 25 },
+        { "type": "assert", "name": "框出 200x100 的范围", "check": "textMatches", "selector": "[data-test=\"select-info\"]", "value": "^已框选 200x100" },
+        { "type": "assert", "name": "还在看板页", "check": "urlContains", "value": "127.0.0.1:8894" }
+    ]
+}

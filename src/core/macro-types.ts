@@ -12,7 +12,11 @@ export type StepType =
     | 'wait-for-load'
     | 'waitForSelector'
     | 'waitForClickable'
-    | 'pause';
+    | 'pause'
+    | 'hover'
+    | 'drag'
+    | 'assert'
+    | 'session';
 
 /** 打开网址 */
 export interface GotoStep {
@@ -138,6 +142,114 @@ export interface PauseStep {
     timeout?: number;
 }
 
+/**
+ * 悬停:把鼠标移到元素上并停住,让「鼠标移上去才出现」的菜单/提示显示出来。
+ * 停住期间不再移动鼠标;后续步骤的选择器按整页查找,挂在 body 下浮层里的菜单项同样能选中。
+ * 选择器命中多个时取第一个可见的。
+ */
+export interface HoverStep {
+    type: 'hover';
+    selector: string;
+    /** 移上去之后停留多久再继续(毫秒),缺省 500 */
+    duration?: number;
+    /** 等元素出现并可悬停的上限(毫秒);缺省走全局超时 */
+    timeout?: number;
+    fingerprint?: ElementFingerprint;
+}
+
+/** 拖动中的一个坐标点(相对元素左上角,单位 CSS 像素) */
+export interface DragPoint {
+    x: number;
+    y: number;
+}
+
+/**
+ * 拖动:按下 → 分若干步移动 → 松开(不是只有起点终点两个点,靠移动过程算范围的页面也能用)。
+ * 两种写法:
+ *  - 元素到元素:selector=被拖的元素 A,target=放下的元素 B(都取中心点;可用 from/to 微调落点)
+ *  - 元素内划动:只给 selector + from + to,坐标相对该元素左上角
+ */
+export interface DragStep {
+    type: 'drag';
+    /** 被拖元素(元素到元素)或划动所在的元素(元素内划动) */
+    selector: string;
+    /** 放下的目标元素;给了就是「元素到元素」 */
+    target?: string;
+    /** 起点:相对 selector 元素左上角;元素到元素时缺省取 A 的中心 */
+    from?: DragPoint;
+    /** 终点:元素内划动时相对 selector 元素左上角;元素到元素时相对 target 元素左上角,缺省取 B 的中心 */
+    to?: DragPoint;
+    /** 按下到松开之间分几步移动鼠标,缺省 20(最少 2) */
+    steps?: number;
+    /** 等元素出现的上限(毫秒);缺省走全局超时 */
+    timeout?: number;
+    fingerprint?: ElementFingerprint;
+}
+
+/**
+ * 检查种类:
+ *  exists / notExists         元素存在 / 不存在
+ *  textEquals / textContains / textMatches  元素文字等于 / 包含 / 匹配正则(value 为正则源码,flags 可选)
+ *  attrEquals                 元素属性 attr 等于 value
+ *  count                      符合条件的元素个数等于 count
+ *  urlContains                当前网址包含 value
+ */
+export type AssertCheck =
+    | 'exists'
+    | 'notExists'
+    | 'textEquals'
+    | 'textContains'
+    | 'textMatches'
+    | 'attrEquals'
+    | 'count'
+    | 'urlContains';
+
+/** 检查失败后怎么办:stop=判失败并停下回放;continue=记下失败、接着跑后面的步骤 */
+export type AssertOnFail = 'stop' | 'continue';
+
+/**
+ * 检查:在超时内反复检查,满足就过;到时仍不满足判失败(截图存 errors/)。
+ * 文字比较前先去掉首尾空白;text 取元素可见文字(innerText),选择器命中多个时取第一个。
+ * 不受回放行为档的出错策略(跳过/重试)影响,失败与否只看本步 onFail / 宏的 assertOnFail。
+ */
+export interface AssertStep {
+    type: 'assert';
+    check: AssertCheck;
+    /** 元素选择器(urlContains 不需要) */
+    selector?: string;
+    /** 期望的文字 / 属性值 / 网址片段 / 正则源码 */
+    value?: string;
+    /** textMatches 的正则标志,如 'i' */
+    flags?: string;
+    /** attrEquals 要比的属性名 */
+    attr?: string;
+    /** count 期望的个数 */
+    count?: number;
+    /**
+     * 只算看得见的元素(exists/notExists/count 用),缺省 true:
+     * 藏起来的菜单算「不存在」。设 false 则只要在 DOM 里就算。
+     */
+    visibleOnly?: boolean;
+    /** 超时(毫秒),超时内反复检查;缺省取回放档 stepTimeoutMs.assert,再缺省 5000 */
+    timeout?: number;
+    /** 本条失败时的处置,缺省取宏的 assertOnFail,再缺省 stop */
+    onFail?: AssertOnFail;
+    /** 给这条检查起个名字,出现在报告里(可选) */
+    name?: string;
+}
+
+/**
+ * 切换会话:后续步骤都在名为 name 的会话里执行,直到再次切换。
+ * 每个会话是一套独立的 cookie / localStorage(互不清掉对方的登录);第一次切到某名字时新建。
+ * 回放开始时所在的会话名为 default(带录制时注入的登录态);新建的会话是干净的。
+ */
+export interface SessionStep {
+    type: 'session';
+    name: string;
+    /** 新建会话时先打开的网址(可选;已存在的会话忽略) */
+    url?: string;
+}
+
 /** 翻页标记:可附加到任意步骤 */
 export interface StepFlags {
     /** 标记为翻页动作:正常回放时跳过;提取翻页时按序执行 */
@@ -167,6 +279,10 @@ export type Step = StepFlags & (
     | WaitForSelectorStep
     | WaitForClickableStep
     | PauseStep
+    | HoverStep
+    | DragStep
+    | AssertStep
+    | SessionStep
 );
 
 /** 人工介入暂停的回调信息 */
@@ -433,6 +549,8 @@ export interface Macro {
     extract?: ExtractConfig;
     /** 回放产出后按序执行的后处理器(如 list-action 下载后合并 zip 内 excel) */
     postProcess?: PostProcessSpec[];
+    /** 检查(assert)失败的默认处置:stop(缺省)=停下回放;continue=记录失败继续跑。单步 onFail 优先 */
+    assertOnFail?: AssertOnFail;
 }
 
 /** 宏库列表项摘要(扫描 macros/ 目录得到,用于渲染宏库面板) */
@@ -482,8 +600,40 @@ export interface RunError {
     screenshot?: string;
 }
 
+/** 单条检查的结果 */
+export interface AssertResult {
+    /** 第几步(从 0 开始) */
+    stepIndex: number;
+    /** 检查名字(步骤里的 name,缺省为空) */
+    name?: string;
+    check: AssertCheck;
+    selector?: string;
+    /** 在哪个会话里检查的 */
+    session: string;
+    passed: boolean;
+    /** 期望什么(中文描述) */
+    expected: string;
+    /** 实际看到什么(实际文字 / 个数 / 网址等) */
+    actual: string;
+    /** 一句话结论 */
+    message: string;
+    /** 检查时的页面网址 */
+    url?: string;
+    /** 失败截图(仅失败时) */
+    screenshot?: string;
+    /** 用了多久(毫秒) */
+    elapsedMs: number;
+}
+
 /** 回放结果 */
 export interface RunResult {
+    /**
+     * 总结果:pass = 回放跑完且所有检查都通过;fail = 回放出错/中止,或有检查失败(含「记录失败继续跑」的)。
+     * 脚本判断通过与否看这个字段;被用户停止时为空。
+     */
+    verdict?: 'pass' | 'fail';
+    /** 每条检查的结果(按执行顺序);宏里没有检查步骤时为空数组 */
+    assertions?: AssertResult[];
     ok: boolean;
     rows?: ExtractRow[];
     /** list-action 等模式下捕获并保存的下载文件绝对路径(无数据行时用它反馈) */

@@ -1,0 +1,20 @@
+{
+    "name": "验收示例-两个账号轮流操作",
+    "version": 1,
+    "steps": [
+        { "type": "goto", "url": "http://127.0.0.1:8894/login?user=alice" },
+        { "type": "assert", "name": "A 已登录", "check": "textEquals", "selector": "[data-test=\"whoami\"]", "value": "alice" },
+        { "type": "click", "selector": "[data-test=\"create\"]" },
+        { "type": "assert", "name": "A 的申请待审批", "check": "textEquals", "selector": "[data-test=\"task\"]:last-child [data-test=\"task-status\"]", "value": "待审批" },
+        { "type": "session", "name": "bob", "url": "http://127.0.0.1:8894/login?user=bob" },
+        { "type": "assert", "name": "B 已登录(cookie)", "check": "textEquals", "selector": "[data-test=\"whoami\"]", "value": "bob" },
+        { "type": "assert", "name": "B 已登录(localStorage)", "check": "textEquals", "selector": "[data-test=\"whoami-ls\"]", "value": "bob" },
+        { "type": "click", "selector": "[data-test=\"task\"]:last-child [data-test=\"approve\"]" },
+        { "type": "assert", "name": "B 批准成功", "check": "textEquals", "selector": "[data-test=\"task\"]:last-child [data-test=\"task-status\"]", "value": "已批准(bob)" },
+        { "type": "session", "name": "default" },
+        { "type": "goto", "url": "http://127.0.0.1:8894/tasks" },
+        { "type": "assert", "name": "A 的登录没被 B 顶掉(cookie)", "check": "textEquals", "selector": "[data-test=\"whoami\"]", "value": "alice" },
+        { "type": "assert", "name": "A 的登录没被 B 顶掉(localStorage)", "check": "textEquals", "selector": "[data-test=\"whoami-ls\"]", "value": "alice" },
+        { "type": "assert", "name": "A 看到已批准", "check": "textEquals", "selector": "[data-test=\"task\"]:last-child [data-test=\"task-status\"]", "value": "已批准(bob)" }
+    ]
+}

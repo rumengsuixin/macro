@@ -132,6 +132,40 @@ npm start        # 直接用已编译产物启动(需先 build)
 | `scroll` | `x`, `y` | 滚动到窗口坐标 |
 | `waitForSelector` | `selector`, `timeout?` | 等待元素出现 |
 | `pause` | `reason?`, `timeout?` | 人工介入暂停:回放停住等用户在浏览器里手动操作后点「继续」 |
+| `hover` | `selector`, `duration?`, `timeout?` | 悬停:鼠标移到元素上停住 `duration` 毫秒(缺省 500),让悬停菜单显示 |
+| `drag` | `selector`, `target?`, `from?`, `to?`, `steps?` | 拖动:元素 A→元素 B,或在元素内从 `from` 拖到 `to`(坐标相对元素左上角),分 `steps` 步移动(缺省 20) |
+| `assert` | `check`, `selector?`, `value?`, … | 检查:不满足就判这次回放失败,详见下方「网页功能自动验收」 |
+| `session` | `name`, `url?` | 切换会话:之后的步骤在名为 `name` 的独立会话(各自的 cookie / localStorage)里执行 |
+
+### 网页功能自动验收(hover / drag / assert / session)
+
+这四种步骤录制端不会自动录下,在步骤列表里**右键任意步骤 →「在此后添加悬停 / 拖动 / 检查 / 切换会话…」**手工添加,已有的右键 →「修改此步骤」;选择器框旁的 🎯 可直接在页面上点选(优先生成 `data-testid / data-test / data-qa …` 这类 `[data-*="…"]` 选择器)。选择器写法与其它步骤相同:CSS、`xpath=…`、Playwright 写法都行。
+
+**检查(assert)** 的 `check` 取值:
+
+| check | 要填 | 含义 |
+| -- | -- | -- |
+| `exists` / `notExists` | `selector` | 元素存在 / 不存在(缺省只算看得见的,`visibleOnly:false` 则在 DOM 里就算) |
+| `textEquals` / `textContains` | `selector`, `value` | 元素文字等于 / 包含(两边都去掉首尾空白;输入框取 value) |
+| `textMatches` | `selector`, `value`, `flags?` | 元素文字匹配正则 |
+| `attrEquals` | `selector`, `attr`, `value` | 元素属性等于某值 |
+| `count` | `selector`, `count` | 符合条件的元素个数等于 N |
+| `urlContains` | `value` | 当前网址包含某段 |
+
+- **超时**:超时内每 200 毫秒查一次,满足就过;`timeout` 单独设,缺省取回放档 `stepTimeoutMs.assert`,再缺省 5000 毫秒。
+- **失败处置**:缺省停下回放;宏顶层 `"assertOnFail": "continue"` 改为记录失败继续跑;单步 `onFail` 优先。检查不受回放档出错策略(跳过/重试)影响。
+- **报告**:失败时截图存 `errors/assert-fail-*.png`;回放结果带 `verdict`(`pass` / `fail`)和 `assertions`(每条的第几步、期望、实际、截图)。有检查失败即 `fail`,哪怕回放跑完了。
+- **会话**:回放开始时所在的会话叫 `default`(带录制时注入的登录态);第一次切到新名字时新建一个干净的会话,可以来回切。请求拦截 / JS Hook 只作用于 `default` 会话。
+
+**命令行回放**(先 `npm run build`):
+
+```bash
+node scripts/acceptance-demo-server.mjs            # 另开一个终端:陪练页 http://127.0.0.1:8894/
+node scripts/run-macro.mjs examples/demo-acceptance.json --headless --report test-results/report.json
+echo $?                                            # 0 = 通过,1 = 失败,2 = 用法错误
+```
+
+可选 `--continue-on-fail`(检查失败也跑完)、`--timeout <毫秒>`、`--errors-dir <目录>`。输出最后一行固定是「验收结果:通过 / 失败」;`--report` 写出含每条检查结果的 JSON。示例宏:`examples/demo-acceptance.json`(悬停出菜单 → 点菜单项 → 拖动 → 检查文字和个数)、`examples/demo-two-sessions.json`(A 发起、B 审批、A 看结果)。
 
 ### 人工介入暂停(pause)
 

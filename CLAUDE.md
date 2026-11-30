@@ -51,7 +51,7 @@
 - `xlsxIntgration融合设计.html` — 与外部 Python 银行整合项目的融合评估(仅设计)
 - `优化分析清单.html` — 2026-10-23 全仓只读分析的待办(真毛病/性能/无用代码/重复/结构),临时记录、未改代码
 - `打包指南.md` — Win/Mac 安装包打包(本地 + GitHub Actions `build-win.yml` / `build-mac.yml`)
-- `examples/` — 演示宏 `demo-macro.json` / `demo-list-action.json` + `request-rules.example.json`
+- `examples/` — 演示宏 `demo-macro.json` / `demo-list-action.json` / 验收示例 `demo-acceptance.json` · `demo-two-sessions.json` + `request-rules.example.json`
 - `macros/1epin*.json` — 1epin.com 三条成品线(订单/付款/Pin 码),状态与边界见 `开发计划.md`「业务宏库」
 - `assets/icon.{png,ico,icns}` — 应用图标,由 `scripts/make-icon.mjs` 纯 Node 生成
 - **运行时配置**(统一收于 `dataRoot/config/`,gitignore,首次运行自动生成;位置速查见 `配置文件位置总览.html`):`ai-config.json` · `browser-config.json` · `request-rules.json` · `bank-integrate.json` · `merge-config.json` · `replay-profile.json` · `watch-tasks.json` · `hooks.json` · `<宏名>.captures.json`(选择器上下文旁车)
@@ -63,6 +63,7 @@
 - `npm run dev` / `npm start` — 启动桌面程序(`scripts/start.mjs` 自动剥离 `ELECTRON_RUN_AS_NODE`)
 - `npm run dist` / `dist:mac` — 打 Win / Mac 安装包
 - `node scripts/watch-demo-server.mjs` — 旁路监听陪练页 `http://127.0.0.1:8891/`(数据会变的假订单页)
+- `node scripts/run-macro.mjs <宏.json> [--headless] [--report 文件]` — 命令行回放,退出码 0 通过 / 1 失败;验收陪练页 `node scripts/acceptance-demo-server.mjs`(8894)
 - 自检:`npm test`(build + 本机不联网能跑的全部)/ `npm run test:unit`(纯逻辑);分组登记在 `scripts/run-tests.mjs`,逐个说明见 `自检脚本索引.html`
 
 ## 对接要点(稳定事实)

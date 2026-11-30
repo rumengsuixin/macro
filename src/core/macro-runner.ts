@@ -20,6 +20,12 @@ import type {
     Step,
     ExternalBrowserConfig,
     PauseStep,
+    HoverStep,
+    DragStep,
+    AssertStep,
+    AssertResult,
+    AssertOnFail,
+    SessionStep,
     RunResult,
     RunError,
     ExtractRow,
@@ -204,6 +210,31 @@ async function collectWatchOwnedPages(
 }
 
 /** 现状写死值构成的默认回放档:无 session.replayProfile(无头/单测)时兜底,保证行为与历史一致 */
+/** 检查(assert)缺省超时(毫秒):未在步骤与回放档里单独设时用它 */
+const DEFAULT_ASSERT_TIMEOUT_MS = 5000;
+/** 悬停缺省停留时长(毫秒) */
+const DEFAULT_HOVER_DURATION_MS = 500;
+/** 拖动缺省分几步移动鼠标 */
+const DEFAULT_DRAG_STEPS = 20;
+/** 回放开始时所在会话的名字 */
+const DEFAULT_SESSION = 'default';
+
+/** 检查失败且要求停下回放:带着检查结果冒泡到 run() 的 catch,复用其中已截的图 */
+class AssertFailedError extends Error {
+    constructor(readonly result: AssertResult) {
+        super(result.message);
+        this.name = 'AssertFailedError';
+    }
+}
+
+/** 一个浏览器会话:独立的 context(cookie / localStorage 互相隔离)+ 它的下载捕获 + 上次停在哪页 */
+interface SessionSlot {
+    name: string;
+    context: BrowserContext;
+    downloads: DownloadManager;
+    lastPage: Page | null;
+}
+
 function defaultReplayProfile(): ReplayProfile {
     return {
         globalTimeoutMs: 60000,
@@ -253,6 +284,10 @@ export class MacroRunner {
     private launchedExternal: LaunchedBrowser | null = null;
     /** 当前活动页(跟随弹窗切换):回放端「页面内 fetch」重发用它在页面上下文执行 */
     private activePage: Page | null = null;
+    /** 本次回放里通过 session 步骤新建的会话 context(default 之外的);停止/收尾时一并关闭 */
+    private readonly extraContexts = new Set<BrowserContext>();
+    /** 持久化目录模式下没有 Browser 对象可开新 context,为额外会话单独起的浏览器;用完即关 */
+    private sessionBrowser: Browser | null = null;
 
     // --- 请求改写/记录的运行期热更新状态(main 侧 fs.watchFile 改动即经 updateRequestRules 推入) ---
     /** 改写 route handler:只建一次,注册/注销都用同一引用 */
@@ -416,6 +451,13 @@ export class MacroRunner {
      */
     cancel(): void {
         this.cancelled = true;
+        // 额外会话(session 步骤新建的)也要关,否则正卡在它里面的操作要等到超时才退
+        for (const c of this.extraContexts) {
+            void c.close().catch(() => undefined);
+        }
+        if (this.sessionBrowser) {
+            void this.sessionBrowser.close().catch(() => undefined);
+        }
         this.clearResendTimers(); // 停止:清掉未触发的重发定时器
         void this.detachAllDumpCdp(); // 停止:卸载 dump CDP 会话(须早于 context 关闭)
         if (this.activeBrowser) {
@@ -440,6 +482,14 @@ export class MacroRunner {
         let currentStep: Step | null = null;
         // 回放中记录每步真实所在页面 URL(供旧宏回填 recordedUrl 精确分组);与 steps 同序,取不到为 null
         const stepUrls: (string | null)[] = new Array(macro.steps.length).fill(null);
+        // 每条检查的结果(按执行顺序)
+        const assertions: AssertResult[] = [];
+        // 会话表:default = 回放开始时的那套浏览器状态;session 步骤按名字新建/切换
+        const sessions = new Map<string, SessionSlot>();
+        let curSession = DEFAULT_SESSION;
+        // 自启路径实际用上的启动参数(持久化目录模式下额外会话要按同样参数另起浏览器)
+        let usedLaunchOpts: Parameters<typeof chromium.launch>[0] | null = null;
+        let usedContextOpts: Parameters<Browser['newContext']>[0] = {};
         const snapUrl = (p: Page | null): string | null => {
             try {
                 const u = p ? p.url() : '';
@@ -488,7 +538,8 @@ export class MacroRunner {
                 // 仅当被关的是当前焦点、且非主动停止(cancel 关 context 会连环关页,此时回切/告警是噪声)才回切
                 if (!this.cancelled && this.activePage === p) {
                     for (let k = livePages.length - 1; k >= 0; k -= 1) {
-                        if (!livePages[k].isClosed()) {
+                        // 只回切同一会话里的页:跨会话回切会让后续步骤悄悄跑到另一个账号里
+                        if (!livePages[k].isClosed() && livePages[k].context() === p.context()) {
                             activePage = setActivePage(
                                 livePages[k],
                                 '活动页已关闭,已回切到上一个存活页继续回放。'
@@ -568,6 +619,11 @@ export class MacroRunner {
                             });
                             page = await context.newPage();
                         }
+                        usedLaunchOpts = launchOpts;
+                        usedContextOpts = {
+                            ...downloadContextOptions,
+                            ...(isBundled ? bundledContextOptions : {}),
+                        };
                         logInfo(
                             `回放浏览器内核:${channel ?? '捆绑 Chromium'}` +
                                 `${this.session.userDataDir ? '(持久化目录)' : ''}。`
@@ -612,29 +668,7 @@ export class MacroRunner {
             if (ext) {
                 logInfo('接管外部浏览器:跳过自建反检测注入(由该浏览器自身的指纹方案负责)。');
             } else {
-                await context.addInitScript(() => {
-                    // navigator.webdriver 兜底置空(即便已用 --disable-blink-features 抑制)
-                    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-                    // 补 window.chrome runtime(部分检测脚本据此判定是否真 Chrome)
-                    const w = window as unknown as { chrome?: unknown };
-                    if (!w.chrome) {
-                        w.chrome = { runtime: {} };
-                    }
-                    // permissions.query 对 notifications 返回与真实浏览器一致的状态(自动化常暴露此处不一致)
-                    const perms = window.navigator.permissions;
-                    const origQuery = perms.query.bind(perms);
-                    perms.query = (params: PermissionDescriptor): Promise<PermissionStatus> =>
-                        params && (params as { name?: string }).name === 'notifications'
-                            ? Promise.resolve({ state: Notification.permission } as PermissionStatus)
-                            : origQuery(params);
-                    // languages / plugins 非空(无头/测试内核常为空,易被识别)
-                    if (!navigator.languages || navigator.languages.length === 0) {
-                        Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh'] });
-                    }
-                    if (!navigator.plugins || navigator.plugins.length === 0) {
-                        Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
-                    }
-                });
+                await this.applyStealth(context);
             }
 
             // JS Hook 探针:主世界注入抓取脚本 + exposeBinding 回传管子(仅当配置了 jsHooks 支路)。
@@ -683,17 +717,97 @@ export class MacroRunner {
             // **await**:必须在第一个 goto 前完成 enable,否则 record 会漏掉页面早期请求(全站覆盖红线)。
             this.dumpPages.add(page);
             await this.attachDumpCdp(page);
-            context.on('page', (popup) => {
-                livePages.push(popup);
-                attachClose(popup);
-                activePage = setActivePage(popup, POPUP_SWITCH);
-                // 弹窗也各自挂 CDP,保证在新标签页里的上传体也能落盘
-                this.dumpPages.add(popup);
-                void this.attachDumpCdp(popup);
-            });
+            const followPopups = (ctx: BrowserContext): void => {
+                ctx.on('page', (popup) => {
+                    livePages.push(popup);
+                    attachClose(popup);
+                    activePage = setActivePage(popup, POPUP_SWITCH);
+                    // 弹窗也各自挂 CDP,保证在新标签页里的上传体也能落盘
+                    this.dumpPages.add(popup);
+                    void this.attachDumpCdp(popup);
+                });
+            };
+            followPopups(context);
 
             // 通用下载捕获:挂在 context 上,回放过程中任何触发的下载都落盘
             const downloadManager = new DownloadManager(context, this.downloadDir);
+            sessions.set(DEFAULT_SESSION, {
+                name: DEFAULT_SESSION,
+                context,
+                downloads: downloadManager,
+                lastPage: null,
+            });
+            const mainBrowser = browser; // 闭包里用:非持久化/接管模式下开额外会话的 Browser
+            const isExternal = !!ext;
+
+            // 新建一个隔离会话:独立 context(干净的 cookie / localStorage),挂上弹窗跟随与下载捕获。
+            // 请求拦截 / JS Hook 只作用于 default 会话,不往新会话上装(那两套状态是按单 context 设计的)。
+            const openSession = async (name: string): Promise<SessionSlot> => {
+                let ctx: BrowserContext;
+                if (mainBrowser) {
+                    // 接管外部浏览器时用对方浏览器开一个隔离 context(不带我们的启动参数)
+                    ctx = await mainBrowser.newContext(isExternal ? {} : usedContextOpts);
+                } else {
+                    // 持久化目录模式:持久 context 没有 Browser 对象,按同样参数另起一个浏览器专供额外会话
+                    if (!this.sessionBrowser) {
+                        this.sessionBrowser = await chromium.launch(usedLaunchOpts ?? undefined);
+                    }
+                    ctx = await this.sessionBrowser.newContext(usedContextOpts);
+                }
+                this.extraContexts.add(ctx);
+                if (!isExternal) {
+                    await this.applyStealth(ctx);
+                }
+                const p = await ctx.newPage();
+                p.setDefaultTimeout(this.timeoutMs);
+                p.setDefaultNavigationTimeout(this.timeoutMs);
+                livePages.push(p);
+                attachClose(p);
+                this.dumpPages.add(p);
+                void this.attachDumpCdp(p);
+                followPopups(ctx);
+                const slot: SessionSlot = {
+                    name,
+                    context: ctx,
+                    downloads: new DownloadManager(ctx, this.downloadDir),
+                    lastPage: p,
+                };
+                sessions.set(name, slot);
+                return slot;
+            };
+
+            // 切换会话:记下当前会话停在哪页,切到目标会话上次停的页(关了就取它最后一个存活页,都没了就新开一页)
+            const switchSession = async (step: SessionStep): Promise<void> => {
+                const name = (step.name || '').trim() || DEFAULT_SESSION;
+                const from = sessions.get(curSession);
+                if (from) {
+                    from.lastPage = activePage;
+                }
+                let slot = sessions.get(name);
+                let created = false;
+                if (!slot) {
+                    slot = await openSession(name);
+                    created = true;
+                }
+                let target = slot.lastPage && !slot.lastPage.isClosed() ? slot.lastPage : null;
+                if (!target) {
+                    const ctx = slot.context;
+                    target = [...livePages].reverse().find((p) => !p.isClosed() && p.context() === ctx) ?? null;
+                }
+                if (!target) {
+                    target = await slot.context.newPage();
+                }
+                curSession = name;
+                activePage = setActivePage(
+                    target,
+                    created ? `已新建并切换到会话「${name}」(独立的登录状态)。` : `已切换到会话「${name}」。`
+                );
+                await target.bringToFront().catch(() => undefined);
+                if (created && step.url) {
+                    await this.handleGoto(target, step.url);
+                }
+            };
+            const curSlot = (): SessionSlot => sessions.get(curSession) as SessionSlot;
 
             for (let i = 0; i < macro.steps.length; i += 1) {
                 currentStepIndex = i;
@@ -711,7 +825,22 @@ export class MacroRunner {
                     continue;
                 }
                 logInfo(`第 ${i + 1}/${macro.steps.length} 步:${describeStep(step)} —— 执行中`);
-                await this.executeStepWithPolicy(activePage, step, i, context);
+                if (step.type === 'session') {
+                    await switchSession(step);
+                } else if (step.type === 'assert') {
+                    // 检查不走回放档的出错策略(跳过/重试会把失败吞掉),失败与否只看 onFail
+                    const r = await this.runAssert(activePage, step, i, curSession);
+                    assertions.push(r);
+                    if (!r.passed) {
+                        const mode: AssertOnFail = step.onFail ?? macro.assertOnFail ?? 'stop';
+                        if (mode === 'stop') {
+                            throw new AssertFailedError(r);
+                        }
+                        logError(`第 ${i + 1} 步检查失败,按设置记录失败、继续回放。`);
+                    }
+                } else {
+                    await this.executeStepWithPolicy(activePage, step, i, curSlot().context);
+                }
                 logInfo(`第 ${i + 1}/${macro.steps.length} 步:${step.type} —— 完成`);
             }
 
@@ -748,7 +877,7 @@ export class MacroRunner {
                                 : `共采集 ${totalPages} ${appendMode ? '批' : '页'}。`)
                     );
                     const runPage = activePage;
-                    const runContext = context; // 闭包内 context 收窄丢失,捕获非空引用
+                    const runContext = curSlot().context; // 翻页跟随当前会话
                     pagination = {
                         totalPages,
                         appendMode,
@@ -775,7 +904,7 @@ export class MacroRunner {
                     activePage,
                     macro.extract,
                     pagination,
-                    downloadManager,
+                    curSlot().downloads,
                     this.resume ?? undefined
                 );
                 // 提取阶段结束后必须再验一次「是否已被用户停止」——:635 那次只挡提取**之前**,
@@ -790,13 +919,17 @@ export class MacroRunner {
                 logInfo('未配置提取规则,跳过数据提取。');
             }
 
-            logInfo('宏回放成功。');
-            const downloads = downloadManager.savedPaths;
+            const failedAsserts = assertions.filter((r) => !r.passed).length;
+            this.logAssertSummary(assertions);
+            logInfo(failedAsserts > 0 ? `宏回放跑完,但有 ${failedAsserts} 条检查失败。` : '宏回放成功。');
+            const downloads = [...sessions.values()].flatMap((x) => x.downloads.savedPaths);
             if (downloads.length > 0) {
                 logInfo(`本次回放共保存下载文件 ${downloads.length} 个,目录:${this.downloadDir}`);
             }
             return {
                 ok: true,
+                verdict: failedAsserts > 0 ? 'fail' : 'pass',
+                assertions,
                 rows,
                 downloads: downloads.length > 0 ? downloads : undefined,
                 stepUrls,
@@ -805,13 +938,24 @@ export class MacroRunner {
             // 用户主动停止:不当作失败,不尝试错误截图(此时页面/context 多半已关会抛错)
             if (this.cancelled) {
                 logInfo('回放已被用户停止。');
-                return { ok: false, cancelled: true };
+                return { ok: false, cancelled: true, assertions };
             }
             const message = err instanceof Error ? err.message : String(err);
             const selector =
                 currentStep && 'selector' in currentStep ? currentStep.selector : undefined;
-            const url = activePage ? activePage.url() : undefined;
-            const screenshot = activePage ? await this.captureErrorScreenshot(activePage) : undefined;
+            // 检查失败:截图在检查时已截过,直接用,不重复截
+            const assertFail = err instanceof AssertFailedError ? err.result : null;
+            let url: string | undefined;
+            try {
+                url = assertFail?.url ?? (activePage ? activePage.url() : undefined);
+            } catch {
+                url = undefined;
+            }
+            const screenshot = assertFail
+                ? assertFail.screenshot
+                : activePage
+                  ? await this.captureErrorScreenshot(activePage)
+                  : undefined;
 
             const runError: RunError = {
                 stepIndex: currentStepIndex,
@@ -830,14 +974,32 @@ export class MacroRunner {
             if (screenshot) {
                 logError(`已保存错误截图:${screenshot}`);
             }
+            this.logAssertSummary(assertions);
             // 部分执行也回传已记录的来源 URL,供旧宏回填(失败前跑到的步骤仍可精确分组)
-            return { ok: false, error: runError, stepUrls };
+            return { ok: false, verdict: 'fail', assertions, error: runError, stepUrls };
         } finally {
             // 先清未触发的重发定时器,避免它们在 context 关闭后 fire 抛 "Target closed"
             this.clearResendTimers();
             await this.detachAllDumpCdp(); // 卸载 dump CDP 会话(须早于 context 关闭,同重发定时器)
             this.dumpPages.clear();
             this.activePage = null; // 清活动页引用(重发用它);run 结束后页面即将关闭
+            // 先关 session 步骤新建的会话(接管模式下它们是我们在对方浏览器里开的,必须自己关掉)
+            for (const c of this.extraContexts) {
+                try {
+                    await c.close();
+                } catch {
+                    /* 已关闭等异常忽略 */
+                }
+            }
+            this.extraContexts.clear();
+            if (this.sessionBrowser) {
+                try {
+                    await this.sessionBrowser.close();
+                } catch {
+                    /* 已关闭等异常忽略 */
+                }
+                this.sessionBrowser = null;
+            }
             if (this.launchedExternal) {
                 // 接管模式:**不关 context**——那是对方浏览器的默认 context,关它等于替用户关浏览器。
                 // 只断我们这侧的 CDP 连接,再把环境「归还」给 provider(AdsPower 侧即调其 stop 接口)。
@@ -2737,6 +2899,22 @@ export class MacroRunner {
             case 'pause':
                 await this.handlePause(step, stepIndex);
                 break;
+            case 'hover':
+                await this.handleHover(page, step);
+                break;
+            case 'drag':
+                await this.handleDrag(page, step);
+                break;
+            case 'assert': {
+                // 正常回放走 run() 主循环里的 runAssert;只有被标成翻页动作时才会走到这里
+                const r = await this.runAssert(page, step, stepIndex, '');
+                if (!r.passed) {
+                    throw new Error(r.message);
+                }
+                break;
+            }
+            case 'session':
+                throw new Error('切换会话步骤不能标记为翻页动作。');
             default: {
                 // 穷尽性检查:若新增 step 类型而未处理,此处会编译报错
                 const exhaustive: never = step;
@@ -3049,8 +3227,224 @@ export class MacroRunner {
         logInfo(`第 ${stepIndex + 1} 步:已收到继续信号,恢复回放。`);
     }
 
-    /** 出错时截图保存到 errors/ 目录 */
-    private async captureErrorScreenshot(page: Page): Promise<string | undefined> {
+    /** 给 context 装反检测注入脚本(自启路径专用;必须在导航前注册) */
+    private async applyStealth(context: BrowserContext): Promise<void> {
+        await context.addInitScript(() => {
+            // navigator.webdriver 兜底置空(即便已用 --disable-blink-features 抑制)
+            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+            // 补 window.chrome runtime(部分检测脚本据此判定是否真 Chrome)
+            const w = window as unknown as { chrome?: unknown };
+            if (!w.chrome) {
+                w.chrome = { runtime: {} };
+            }
+            // permissions.query 对 notifications 返回与真实浏览器一致的状态(自动化常暴露此处不一致)
+            const perms = window.navigator.permissions;
+            const origQuery = perms.query.bind(perms);
+            perms.query = (params: PermissionDescriptor): Promise<PermissionStatus> =>
+                params && (params as { name?: string }).name === 'notifications'
+                    ? Promise.resolve({ state: Notification.permission } as PermissionStatus)
+                    : origQuery(params);
+            // languages / plugins 非空(无头/测试内核常为空,易被识别)
+            if (!navigator.languages || navigator.languages.length === 0) {
+                Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh'] });
+            }
+            if (!navigator.plugins || navigator.plugins.length === 0) {
+                Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+            }
+        });
+    }
+
+    /** 某类步骤的超时:步骤里写的 > 回放档按类型覆盖 > 全局 */
+    private stepTimeout(type: string, own?: number): number {
+        if (typeof own === 'number' && own > 0) {
+            return own;
+        }
+        const byType = this.replay.stepTimeoutMs[type];
+        return typeof byType === 'number' && byType > 0 ? byType : this.timeoutMs;
+    }
+
+    /** 在超时内等选择器出现一个看得见的元素,返回它(命中多个取第一个可见的);超时抛中文错误 */
+    private async waitFirstVisible(page: Page, selector: string, timeout: number): Promise<Locator> {
+        const deadline = Date.now() + timeout;
+        const loc = page.locator(selector);
+        let lastErr = '';
+        for (;;) {
+            if (this.cancelled) {
+                throw new Error('回放已被用户停止。');
+            }
+            try {
+                await loc.count(); // 选择器写错时这里会抛,把原因带进超时报错
+                const hit = await firstVisible(loc);
+                if (hit) {
+                    return hit;
+                }
+            } catch (e) {
+                lastErr = (e as Error).message.split('\n')[0];
+            }
+            if (Date.now() >= deadline) {
+                throw new Error(
+                    `等了 ${timeout} 毫秒,没找到看得见的元素:${selector}${lastErr ? '(' + lastErr + ')' : ''}`
+                );
+            }
+            await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+        }
+    }
+
+    /** 悬停:鼠标移到元素上并停住 duration 毫秒,之后不再动鼠标,让悬停菜单保持显示 */
+    private async handleHover(page: Page, step: HoverStep): Promise<void> {
+        const timeout = this.stepTimeout('hover', step.timeout);
+        const el = await this.waitFirstVisible(page, step.selector, timeout);
+        await el.hover({ timeout });
+        const duration =
+            typeof step.duration === 'number' && step.duration >= 0 ? step.duration : DEFAULT_HOVER_DURATION_MS;
+        if (duration > 0) {
+            await page.waitForTimeout(duration);
+        }
+    }
+
+    /**
+     * 拖动:按下 → 逐步移动(每步间隔约一帧,给靠 requestAnimationFrame 计算的页面留时间)→ 松开。
+     * 元素到元素:起点 A 中心(或 from),终点 B 中心(或相对 B 左上角的 to);
+     * 元素内划动:起点、终点都相对 selector 元素左上角。
+     */
+    private async handleDrag(page: Page, step: DragStep): Promise<void> {
+        const timeout = this.stepTimeout('drag', step.timeout);
+        const src = await this.waitFirstVisible(page, step.selector, timeout);
+        await src.scrollIntoViewIfNeeded({ timeout }).catch(() => undefined);
+        const box = await src.boundingBox();
+        if (!box) {
+            throw new Error(`拖动失败:拿不到元素位置 ${step.selector}`);
+        }
+        const isPoint = (pt?: { x: number; y: number }): pt is { x: number; y: number } =>
+            !!pt && Number.isFinite(pt.x) && Number.isFinite(pt.y);
+        let start: { x: number; y: number };
+        let end: { x: number; y: number };
+        if (step.target) {
+            const dst = await this.waitFirstVisible(page, step.target, timeout);
+            const dbox = await dst.boundingBox();
+            if (!dbox) {
+                throw new Error(`拖动失败:拿不到目标元素位置 ${step.target}`);
+            }
+            start = isPoint(step.from)
+                ? { x: box.x + step.from.x, y: box.y + step.from.y }
+                : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+            end = isPoint(step.to)
+                ? { x: dbox.x + step.to.x, y: dbox.y + step.to.y }
+                : { x: dbox.x + dbox.width / 2, y: dbox.y + dbox.height / 2 };
+        } else {
+            if (!isPoint(step.from) || !isPoint(step.to)) {
+                throw new Error('拖动失败:元素内划动要同时给起点 from 和终点 to 坐标(相对元素左上角)。');
+            }
+            start = { x: box.x + step.from.x, y: box.y + step.from.y };
+            end = { x: box.x + step.to.x, y: box.y + step.to.y };
+        }
+        const n = Math.max(2, Math.floor(step.steps ?? DEFAULT_DRAG_STEPS));
+        logInfo(
+            `拖动:从 (${Math.round(start.x)}, ${Math.round(start.y)}) 到 (${Math.round(end.x)}, ${Math.round(end.y)}),分 ${n} 步移动。`
+        );
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        try {
+            for (let k = 1; k <= n; k += 1) {
+                const t = k / n;
+                await page.mouse.move(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t);
+                await page.waitForTimeout(16);
+            }
+        } finally {
+            await page.mouse.up();
+        }
+    }
+
+    /**
+     * 执行一条检查:超时内每 200 毫秒查一次,满足就过;到时不满足判失败并截图到 errors/。
+     * 不抛检查失败(由调用方按 onFail 决定停不停),只在用户停止时抛。
+     */
+    private async runAssert(
+        page: Page,
+        step: AssertStep,
+        stepIndex: number,
+        session: string
+    ): Promise<AssertResult> {
+        const started = Date.now();
+        // 超时:步骤里写的 > 回放档 stepTimeoutMs.assert > 5 秒(不落到 60 秒的全局超时,检查失败要尽快报)
+        const byType = this.replay.stepTimeoutMs.assert;
+        const timeout =
+            typeof step.timeout === 'number' && step.timeout > 0
+                ? step.timeout
+                : typeof byType === 'number' && byType > 0
+                  ? byType
+                  : DEFAULT_ASSERT_TIMEOUT_MS;
+        const deadline = started + timeout;
+        const expected = describeExpected(step);
+        let probe: AssertProbe = { passed: false, expected, actual: '尚未检查' };
+        const configErr = assertConfigError(step);
+        if (configErr) {
+            probe = { passed: false, expected, actual: `步骤配置有误:${configErr}` };
+        } else {
+            for (;;) {
+                if (this.cancelled) {
+                    throw new Error('回放已被用户停止。');
+                }
+                try {
+                    probe = await probeAssert(page, step);
+                } catch (e) {
+                    probe = { passed: false, expected, actual: `读取失败:${(e as Error).message.split('\n')[0]}` };
+                }
+                if (probe.passed || Date.now() >= deadline) {
+                    break;
+                }
+                await sleep(Math.min(200, Math.max(0, deadline - Date.now())));
+            }
+        }
+        let url: string | undefined;
+        try {
+            url = page.url();
+        } catch {
+            url = undefined;
+        }
+        const label = `第 ${stepIndex + 1} 步检查${step.name ? '「' + step.name + '」' : ''}`;
+        const result: AssertResult = {
+            stepIndex,
+            ...(step.name ? { name: step.name } : {}),
+            check: step.check,
+            ...(step.selector ? { selector: step.selector } : {}),
+            session,
+            passed: probe.passed,
+            expected: probe.expected,
+            actual: probe.actual,
+            message: probe.passed
+                ? `${label}通过:${probe.expected}`
+                : `${label}失败:期望${probe.expected},实际${probe.actual}(等了 ${timeout} 毫秒)`,
+            url,
+            elapsedMs: Date.now() - started,
+        };
+        if (probe.passed) {
+            logInfo(`${result.message}(实际:${probe.actual})`);
+        } else {
+            logError(result.message);
+            const shot = await this.captureErrorScreenshot(page, 'assert-fail');
+            if (shot) {
+                result.screenshot = shot;
+                logError(`已保存检查失败截图:${shot}`);
+            }
+        }
+        return result;
+    }
+
+    /** 回放结束打印检查汇总(没有检查步骤就不打) */
+    private logAssertSummary(list: AssertResult[]): void {
+        if (list.length === 0) {
+            return;
+        }
+        const failed = list.filter((r) => !r.passed);
+        logInfo(`检查汇总:共 ${list.length} 条,通过 ${list.length - failed.length} 条,失败 ${failed.length} 条。`);
+        for (const r of failed) {
+            logError(`  ✗ ${r.message}`);
+        }
+    }
+
+    /** 出错时截图保存到 errors/ 目录(prefix 区分普通出错 error 与检查失败 assert-fail) */
+    private async captureErrorScreenshot(page: Page, prefix = 'error'): Promise<string | undefined> {
         let filePath = ''; // 只记自己用 'wx' 占到的名字,失败清理时绝不碰别人的
         try {
             if (!fs.existsSync(this.errorDir)) {
@@ -3061,7 +3455,7 @@ export class MacroRunner {
             // 会在彼此写盘前都判「不存在」而选中同一个名字(实测同毫秒撞上过)。
             const stamp = fileStamp();
             for (let n = 0; ; n++) {
-                const candidate = path.join(this.errorDir, n === 0 ? `error-${stamp}.png` : `error-${stamp}-${n}.png`);
+                const candidate = path.join(this.errorDir, n === 0 ? `${prefix}-${stamp}.png` : `${prefix}-${stamp}-${n}.png`);
                 try {
                     fs.closeSync(fs.openSync(candidate, 'wx'));
                     filePath = candidate;
@@ -3113,6 +3507,14 @@ function describeStep(step: Step): string {
             return `等待元素可点击 ${step.selector}`;
         case 'pause':
             return `人工介入暂停${step.reason ? ':' + step.reason : ''}`;
+        case 'hover':
+            return `悬停 ${step.selector}`;
+        case 'drag':
+            return step.target ? `拖动 ${step.selector} 到 ${step.target}` : `在 ${step.selector} 内拖动`;
+        case 'assert':
+            return `检查${step.name ? '「' + step.name + '」' : ''}:${describeExpected(step)}`;
+        case 'session':
+            return `切换到会话「${step.name}」`;
         default:
             return '未知步骤';
     }
@@ -3147,4 +3549,171 @@ async function firstVisible(loc: Locator): Promise<Locator | null> {
 /** 转义属性值中的双引号,用于 [attr="value"] */
 function cssAttrEscape(value: string): string {
     return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/** 等待若干毫秒(不依赖页面,页面关了也能用) */
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 单次检查的结论 */
+interface AssertProbe {
+    passed: boolean;
+    expected: string;
+    actual: string;
+}
+
+/** 截短过长的实际文字,报告里只留前 200 字 */
+function clip(text: string, max = 200): string {
+    return text.length > max ? text.slice(0, max) + '…' : text;
+}
+
+const ASSERT_CHECKS = [
+    'exists',
+    'notExists',
+    'textEquals',
+    'textContains',
+    'textMatches',
+    'attrEquals',
+    'count',
+    'urlContains',
+];
+
+/** 检查步骤缺字段 / 正则写错等「再等也不会好」的配置错误;没问题返回空串 */
+function assertConfigError(step: AssertStep): string {
+    if (!ASSERT_CHECKS.includes(step.check)) {
+        return `不认识的检查种类 ${String(step.check)}`;
+    }
+    if (step.check !== 'urlContains' && !(step.selector && step.selector.trim())) {
+        return '缺少元素选择器 selector';
+    }
+    if (
+        ['textEquals', 'textContains', 'textMatches', 'attrEquals', 'urlContains'].includes(step.check) &&
+        typeof step.value !== 'string'
+    ) {
+        return '缺少期望值 value';
+    }
+    if (step.check === 'attrEquals' && !(step.attr && step.attr.trim())) {
+        return '缺少属性名 attr';
+    }
+    if (
+        step.check === 'count' &&
+        !(typeof step.count === 'number' && Number.isFinite(step.count) && step.count >= 0)
+    ) {
+        return '缺少期望个数 count';
+    }
+    if (step.check === 'textMatches') {
+        try {
+            new RegExp(step.value ?? '', step.flags ?? '');
+        } catch (e) {
+            return `正则写法有误:${(e as Error).message}`;
+        }
+    }
+    return '';
+}
+
+/** 「期望什么」的中文描述 */
+function describeExpected(step: AssertStep): string {
+    const sel = step.selector ?? '';
+    const v = (step.value ?? '').trim();
+    const vis = step.visibleOnly === false ? '' : '看得见的';
+    switch (step.check) {
+        case 'exists':
+            return `有${vis}元素 ${sel}`;
+        case 'notExists':
+            return `没有${vis}元素 ${sel}`;
+        case 'textEquals':
+            return `${sel} 的文字等于「${v}」`;
+        case 'textContains':
+            return `${sel} 的文字包含「${v}」`;
+        case 'textMatches':
+            return `${sel} 的文字匹配正则 /${step.value ?? ''}/${step.flags ?? ''}`;
+        case 'attrEquals':
+            return `${sel} 的属性 ${step.attr ?? ''} 等于「${v}」`;
+        case 'count':
+            return `${vis}元素 ${sel} 共 ${step.count} 个`;
+        case 'urlContains':
+            return `网址包含「${v}」`;
+        default:
+            return String(step.check);
+    }
+}
+
+/** 数命中的元素:total=DOM 里共几个;visible=其中看得见的(口径同 Playwright:有尺寸且非 visibility:hidden) */
+function countMatches(loc: Locator, visibleOnly: boolean): Promise<{ total: number; visible: number }> {
+    return loc.evaluateAll(
+        (els, onlyVisible) => {
+            if (!onlyVisible) {
+                return { total: els.length, visible: els.length };
+            }
+            let visible = 0;
+            for (const el of els) {
+                const st = getComputedStyle(el);
+                const r = el.getBoundingClientRect();
+                if (st.visibility !== 'hidden' && r.width > 0 && r.height > 0) {
+                    visible += 1;
+                }
+            }
+            return { total: els.length, visible };
+        },
+        visibleOnly
+    );
+}
+
+/** 查一次检查条件(不等待,由调用方轮询) */
+async function probeAssert(page: Page, step: AssertStep): Promise<AssertProbe> {
+    const expected = describeExpected(step);
+    const want = (step.value ?? '').trim();
+    if (step.check === 'urlContains') {
+        const url = page.url();
+        return { passed: url.includes(want), expected, actual: `网址是 ${url}` };
+    }
+    const loc = page.locator(step.selector as string);
+    const visibleOnly = step.visibleOnly !== false;
+    if (step.check === 'exists' || step.check === 'notExists' || step.check === 'count') {
+        const { total, visible } = await countMatches(loc, visibleOnly);
+        const actual =
+            total !== visible
+                ? `看得见的有 ${visible} 个(页面里共 ${total} 个,其余看不见)`
+                : `有 ${visible} 个`;
+        if (step.check === 'exists') {
+            return { passed: visible > 0, expected, actual };
+        }
+        if (step.check === 'notExists') {
+            return { passed: visible === 0, expected, actual };
+        }
+        return { passed: visible === step.count, expected, actual };
+    }
+    const total = await loc.count();
+    if (total === 0) {
+        return { passed: false, expected, actual: '元素不存在' };
+    }
+    const first = loc.first();
+    const multi = total > 1 ? `(命中 ${total} 个,取第一个)` : '';
+    if (step.check === 'attrEquals') {
+        const got = await first.getAttribute(step.attr as string, { timeout: 2000 });
+        if (got === null) {
+            return { passed: false, expected, actual: `元素没有属性 ${step.attr}${multi}` };
+        }
+        return { passed: got.trim() === want, expected, actual: `属性值「${clip(got.trim())}」${multi}` };
+    }
+    // 文字:输入框取 value,其余取可见文字 innerText(拿不到再退到 textContent)
+    const raw = await first.evaluate((el) => {
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+            return (el as HTMLInputElement).value ?? '';
+        }
+        const it = (el as HTMLElement).innerText;
+        return typeof it === 'string' ? it : el.textContent ?? '';
+    }, undefined, { timeout: 2000 });
+    const text = raw.trim();
+    const actual = `文字「${clip(text)}」${multi}`;
+    if (step.check === 'textEquals') {
+        return { passed: text === want, expected, actual };
+    }
+    if (step.check === 'textContains') {
+        return { passed: text.includes(want), expected, actual };
+    }
+    const re = new RegExp(step.value ?? '', step.flags ?? '');
+    return { passed: re.test(text), expected, actual };
 }

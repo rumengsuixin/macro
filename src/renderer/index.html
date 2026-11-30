@@ -2498,6 +2498,70 @@
             padding: 0;
         }
 
+        /* 验收类步骤(悬停/拖动/检查/切换会话)的添加·修改表单:一行一个字段 */
+        .step-form-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .step-form-label {
+            flex: none;
+            width: 128px;
+            font-size: 12px;
+            color: var(--text-soft);
+        }
+
+        /* 行用 flex 会压过 [hidden] 的默认隐藏,这里显式补回 */
+        .step-form-row[hidden] {
+            display: none;
+        }
+
+        /* 全局 input[type="text"] 是给深色顶栏配的深底浅字,表单里锁回浅底深字(同 .plugin-options 的处置) */
+        .step-form .ctx-menu-input input[type="text"],
+        .step-form .ctx-menu-input input[type="number"],
+        .step-form .ctx-menu-input select {
+            width: 220px;
+            padding: 5px 8px;
+            border: 1px solid var(--border-strong);
+            border-radius: var(--r-sm);
+            background: var(--surface);
+            color: var(--text);
+        }
+
+        .step-form .ctx-menu-input input[type="text"]::placeholder,
+        .step-form .ctx-menu-input input[type="number"]::placeholder {
+            color: var(--muted);
+        }
+
+        .step-form .ctx-menu-input input[type="text"]:focus,
+        .step-form .ctx-menu-input input[type="number"]:focus {
+            background: #fff;
+            color: var(--text);
+            border-color: var(--primary);
+            box-shadow: var(--ring);
+        }
+
+        .step-form .ctx-menu-input .step-form-pick {
+            align-self: center;
+            padding: 4px 7px;
+        }
+
+        .step-form-err {
+            font-size: 12px;
+            color: var(--danger, #d33);
+            min-height: 0;
+        }
+
+        .step-form-err:empty {
+            display: none;
+        }
+
+        .step-form-btns {
+            display: flex;
+            gap: 8px;
+        }
+
         /* ============================ 日志区 ============================ */
         /* 上下分隔条:拖动调整日志区高度(与左右分隔条 .main-divider 同款) */
         .log-divider {

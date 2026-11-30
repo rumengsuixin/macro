@@ -14,6 +14,8 @@ interface Macro {
     steps: Step[];
     extract?: unknown;
     postProcess?: Array<{ type: string; options?: Record<string, unknown> }>;
+    /** 检查失败的默认处置:stop(缺省)/ continue(记录失败继续跑) */
+    assertOnFail?: 'stop' | 'continue';
 }
 
 interface LogMessage {
@@ -51,8 +53,28 @@ interface PostProcessorManifest {
     optionFields?: Array<{ key: string; label: string; placeholder?: string; hint?: string }>;
 }
 
+/** 单条检查的结果(与主进程 AssertResult 对应) */
+interface AssertResult {
+    stepIndex: number;
+    name?: string;
+    check: string;
+    selector?: string;
+    session: string;
+    passed: boolean;
+    expected: string;
+    actual: string;
+    message: string;
+    url?: string;
+    screenshot?: string;
+    elapsedMs: number;
+}
+
 interface RunResult {
     ok: boolean;
+    /** 总结果:pass=跑完且检查全过;fail=出错或有检查没过 */
+    verdict?: 'pass' | 'fail';
+    /** 每条检查的结果 */
+    assertions?: AssertResult[];
     rows?: Record<string, string>[];
     downloads?: string[];
     postProcessed?: PostProcessResult[];
@@ -407,6 +429,8 @@ const pickCancelBtn = byId<HTMLButtonElement>('pick-cancel');
 // ===== 状态 =====
 let recording = false;
 let steps: Step[] = [];
+/** 当前宏的「检查失败默认处置」(宏级 assertOnFail);缺省 = 停下回放 */
+let macroAssertOnFail: 'stop' | 'continue' | undefined;
 let lastRows: Record<string, string>[] = [];
 // 当前宏文件路径(加载 / 首次手动保存后记住):实时自动保存(宏 + 旁车)写回此文件;null 表示尚无路径(新录未存),不自动保存
 let currentMacroPath: string | null = null;
@@ -681,6 +705,14 @@ function stepIcon(step: Step): string {
             return '⬇️';
         case 'scroll':
             return '↕️';
+        case 'hover':
+            return '👆';
+        case 'drag':
+            return '✋';
+        case 'assert':
+            return '✅';
+        case 'session':
+            return '👥';
         default:
             return '•';
     }
@@ -714,6 +746,23 @@ function describeStep(step: Step): string {
             return `等待${elementLabel(fp)}可以点击`;
         case 'pause':
             return `暂停,等待人工操作${typeof s.reason === 'string' && s.reason ? ':' + s.reason : ''}`;
+        case 'hover':
+            return `鼠标停在${targetLabel(step)}上`;
+        case 'drag': {
+            if (typeof s.target === 'string' && s.target) {
+                return `把${targetLabel(step)}拖到「${shortSel(s.target)}」`;
+            }
+            const f = s.from as { x?: number; y?: number } | undefined;
+            const t = s.to as { x?: number; y?: number } | undefined;
+            return `在${targetLabel(step)}里从 (${f?.x ?? '?'}, ${f?.y ?? '?'}) 拖到 (${t?.x ?? '?'}, ${t?.y ?? '?'})`;
+        }
+        case 'assert': {
+            const name = typeof s.name === 'string' && s.name ? `「${s.name}」` : '';
+            const tail = s.onFail === 'continue' ? '(失败也继续)' : '';
+            return `检查${name}:${assertExpectedText(step)}${tail}`;
+        }
+        case 'session':
+            return `切换到会话「${typeof s.name === 'string' && s.name ? s.name : 'default'}」`;
         default:
             return step.type;
     }
@@ -745,6 +794,11 @@ function stepRawDetail(step: Step): string {
             return sel ? `waitForSelector ${sel}` : '';
         case 'waitForClickable':
             return sel ? `waitForClickable ${sel}` : '';
+        case 'hover':
+        case 'drag':
+        case 'assert':
+        case 'session':
+            return JSON.stringify(stripInternal(step));
         default:
             return '';
     }
@@ -763,6 +817,14 @@ function stepHelp(step: Step): string {
             return '自动把页面滚到最底部,触发「下拉加载更多」式的内容加载。';
         case 'pause':
             return '回放到这一步会停下来,把浏览器交给你手动操作(如登录/验证码),完成后点「继续」。';
+        case 'hover':
+            return '把鼠标移到元素上停住,让「移上去才出现」的菜单显示出来,下一步就能点菜单项。';
+        case 'drag':
+            return '按住鼠标分多步移动再松开,用于拖放卡片、拖滑块、框选范围。';
+        case 'assert':
+            return '在时限内反复检查页面是否符合期望;不符合就判这次回放失败(或按设置记下来继续跑),并截图到 errors/。';
+        case 'session':
+            return '之后的步骤在这个会话里执行。每个会话有自己的登录状态(cookie / localStorage),互不影响,可来回切。';
         default:
             return '';
     }
@@ -1150,8 +1212,17 @@ function showStepContextMenu(x: number, y: number, index: number): void {
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
 
+    // 验收类步骤:提供「修改此步骤」;检查 / 切换会话不提供翻页标记(翻页序列里放它们没有意义)
+    if (ACCEPTANCE_TYPES.includes(step.type)) {
+        const target = step;
+        menu.appendChild(makeMenuItem('✏️', '修改此步骤', () => {
+            openStepForm(x, y, target.type, { ...(target as FormVals) }, (built) => replaceStepInPlace(target, built));
+        }));
+    }
     // pause 步骤不提供翻页标记(回放主循环会跳过带 pagination 的步骤,二者互斥)
-    if (step.type === 'pause') {
+    if (step.type === 'assert' || step.type === 'session') {
+        // 不提供翻页标记
+    } else if (step.type === 'pause') {
         const editPause = makeMenuItem('✏️', '修改暂停提示文案', () => {
             showPauseReasonInput(menu, index);
         });
@@ -1208,6 +1279,20 @@ function showStepContextMenu(x: number, y: number, index: number): void {
         closeStepContextMenu();
         requestPick((selector, fingerprint, context) => insertWaitForClickable(at, selector, fingerprint, context));
     }));
+    // 验收类步骤:悬停 / 拖动 / 检查 / 切换会话(手工填写,选择器可点选)
+    const insertAt = index + 1;
+    menu.appendChild(makeMenuItem('👆', '在此后添加悬停…', () => {
+        openStepForm(x, y, 'hover', {}, (built) => insertBuiltStep(insertAt, built));
+    }));
+    menu.appendChild(makeMenuItem('✋', '在此后添加拖动…', () => {
+        openStepForm(x, y, 'drag', {}, (built) => insertBuiltStep(insertAt, built));
+    }));
+    menu.appendChild(makeMenuItem('✅', '在此后添加检查…', () => {
+        openStepForm(x, y, 'assert', {}, (built) => insertBuiltStep(insertAt, built));
+    }));
+    menu.appendChild(makeMenuItem('👥', '在此后切换会话(账号)…', () => {
+        openStepForm(x, y, 'session', {}, (built) => insertBuiltStep(insertAt, built));
+    }));
     // fill 步骤:就地修改要填写的文本内容(无需重录/改 JSON)
     if (step.type === 'fill') {
         menu.appendChild(makeMenuItem('✏️', '修改填写内容', () => {
@@ -1254,9 +1339,20 @@ function showStepContextMenu(x: number, y: number, index: number): void {
         logLocal(`已删除步骤 #${index + 1}。`);
     }));
 
+    mountCtxMenu(menu);
+}
+
+/** 把菜单挂到页面上:登记为当前菜单、夹回视口内、挂「点外面 / Esc 关闭」 */
+function mountCtxMenu(menu: HTMLDivElement): void {
     document.body.appendChild(menu);
     ctxMenuEl = menu;
-    // 防止超出视口右/下边界
+    clampCtxMenu(menu);
+    document.addEventListener('mousedown', onDocMouseDownForMenu, true);
+    document.addEventListener('keydown', onKeyDownForMenu, true);
+}
+
+/** 防止菜单超出视口右/下边界(内容变高后也要再夹一次) */
+function clampCtxMenu(menu: HTMLDivElement): void {
     const rect = menu.getBoundingClientRect();
     if (rect.right > window.innerWidth) {
         menu.style.left = `${Math.max(0, window.innerWidth - rect.width)}px`;
@@ -1264,8 +1360,6 @@ function showStepContextMenu(x: number, y: number, index: number): void {
     if (rect.bottom > window.innerHeight) {
         menu.style.top = `${Math.max(0, window.innerHeight - rect.height)}px`;
     }
-    document.addEventListener('mousedown', onDocMouseDownForMenu, true);
-    document.addEventListener('keydown', onKeyDownForMenu, true);
 }
 
 function makeMenuItem(icon: string, label: string, onClick: () => void): HTMLDivElement {
@@ -1443,6 +1537,497 @@ function showFillValueInput(menu: HTMLDivElement, index: number): void {
     menu.appendChild(wrap);
     input.focus();
     input.select();
+}
+
+// ===== 验收类步骤(悬停 / 拖动 / 检查 / 切换会话)的手工添加与修改 =====
+
+const ACCEPTANCE_TYPES = ['hover', 'drag', 'assert', 'session'];
+
+/** 表单值:文本框 / 下拉为字符串,勾选框为布尔 */
+type FormVals = Record<string, unknown>;
+
+interface StepFormField {
+    key: string;
+    label: string;
+    kind: 'text' | 'number' | 'select' | 'checkbox';
+    options?: Array<[string, string]>;
+    placeholder?: string;
+    /** 带「🎯 点选」按钮:在页面上点元素填入选择器 */
+    pick?: boolean;
+    /** 只在满足条件时显示(随下拉变化实时刷新) */
+    showIf?: (v: FormVals) => boolean;
+}
+
+interface StepFormSpec {
+    title: string;
+    fields: StepFormField[];
+    /** 把步骤对象展开成表单初值 */
+    toForm: (step: FormVals) => FormVals;
+    /** 由表单值组装步骤;缺必填项返回错误文案 */
+    build: (v: FormVals) => Step | string;
+}
+
+const ASSERT_CHECK_OPTIONS: Array<[string, string]> = [
+    ['exists', '元素存在'],
+    ['notExists', '元素不存在'],
+    ['textEquals', '文字等于'],
+    ['textContains', '文字包含'],
+    ['textMatches', '文字匹配正则'],
+    ['attrEquals', '属性等于'],
+    ['count', '元素个数等于'],
+    ['urlContains', '网址包含'],
+];
+
+/** 选择器截短显示 */
+function shortSel(sel: string): string {
+    return sel.length > 40 ? sel.slice(0, 40) + '…' : sel;
+}
+
+/** 步骤目标元素的人话:有指纹文字用指纹,否则显示截短的选择器 */
+function targetLabel(step: Step): string {
+    const fp = stepFingerprint(step);
+    const text = fp && typeof fp.text === 'string' ? fp.text.trim() : '';
+    const aria = fp && typeof fp.ariaLabel === 'string' ? fp.ariaLabel.trim() : '';
+    if (text || aria) {
+        return elementLabel(fp);
+    }
+    const sel = typeof step.selector === 'string' ? step.selector : '';
+    return sel ? `「${shortSel(sel)}」` : '一个元素';
+}
+
+/** 检查步骤「期望什么」的人话 */
+function assertExpectedText(step: Step): string {
+    const sel = typeof step.selector === 'string' ? `「${shortSel(step.selector)}」` : '';
+    const v = typeof step.value === 'string' ? step.value.trim() : '';
+    switch (step.check) {
+        case 'exists':
+            return `${sel}存在`;
+        case 'notExists':
+            return `${sel}不存在`;
+        case 'textEquals':
+            return `${sel}文字等于「${v}」`;
+        case 'textContains':
+            return `${sel}文字包含「${v}」`;
+        case 'textMatches':
+            return `${sel}文字匹配 /${typeof step.value === 'string' ? step.value : ''}/`;
+        case 'attrEquals':
+            return `${sel}的 ${typeof step.attr === 'string' ? step.attr : '?'} 等于「${v}」`;
+        case 'count':
+            return `${sel}共 ${typeof step.count === 'number' ? step.count : '?'} 个`;
+        case 'urlContains':
+            return `网址包含「${v}」`;
+        default:
+            return String(step.check ?? '?');
+    }
+}
+
+/** 表单值取字符串(去首尾空白) */
+function fv(v: FormVals, key: string): string {
+    const x = v[key];
+    return typeof x === 'string' ? x.trim() : typeof x === 'number' ? String(x) : '';
+}
+
+/** 表单值取数字;空返回 undefined,非数字返回 NaN */
+function fnum(v: FormVals, key: string): number | undefined {
+    const t = fv(v, key);
+    return t === '' ? undefined : Number(t);
+}
+
+/** 各验收步骤的表单定义 */
+function stepFormSpec(type: string): StepFormSpec | null {
+    const timeoutField: StepFormField = {
+        key: 'timeout',
+        label: '等元素最多(毫秒)',
+        kind: 'number',
+        placeholder: '空 = 用全局超时',
+    };
+    switch (type) {
+        case 'hover':
+            return {
+                title: '👆 悬停',
+                fields: [
+                    { key: 'selector', label: '要悬停的元素', kind: 'text', pick: true, placeholder: '如 [data-test="more"]' },
+                    { key: 'duration', label: '停留(毫秒)', kind: 'number', placeholder: '500' },
+                    timeoutField,
+                ],
+                toForm: (st) => ({ ...st }),
+                build: (v) => {
+                    const selector = fv(v, 'selector');
+                    if (!selector) return '请填要悬停的元素选择器。';
+                    const step: Step = { type: 'hover', selector };
+                    const duration = fnum(v, 'duration');
+                    if (duration !== undefined) {
+                        if (!(duration >= 0)) return '停留时长要是不小于 0 的数字。';
+                        step.duration = Math.floor(duration);
+                    }
+                    const timeout = fnum(v, 'timeout');
+                    if (timeout !== undefined) {
+                        if (!(timeout > 0)) return '超时要是大于 0 的数字。';
+                        step.timeout = Math.floor(timeout);
+                    }
+                    return step;
+                },
+            };
+        case 'drag': {
+            const inside = (v: FormVals): boolean => fv(v, 'mode') === 'inside';
+            return {
+                title: '✋ 拖动',
+                fields: [
+                    {
+                        key: 'mode',
+                        label: '拖动方式',
+                        kind: 'select',
+                        options: [
+                            ['element', '从元素 A 拖到元素 B'],
+                            ['inside', '在一个元素内按坐标拖'],
+                        ],
+                    },
+                    { key: 'selector', label: '元素 A / 拖动所在元素', kind: 'text', pick: true },
+                    { key: 'target', label: '元素 B(放到哪)', kind: 'text', pick: true, showIf: (v) => !inside(v) },
+                    { key: 'fromX', label: '起点 X(相对左上角)', kind: 'number', showIf: inside },
+                    { key: 'fromY', label: '起点 Y', kind: 'number', showIf: inside },
+                    { key: 'toX', label: '终点 X', kind: 'number', showIf: inside },
+                    { key: 'toY', label: '终点 Y', kind: 'number', showIf: inside },
+                    { key: 'steps', label: '分几步移动', kind: 'number', placeholder: '20' },
+                    timeoutField,
+                ],
+                toForm: (st) => {
+                    const f = (st.from ?? {}) as { x?: number; y?: number };
+                    const t = (st.to ?? {}) as { x?: number; y?: number };
+                    return {
+                        ...st,
+                        mode: typeof st.target === 'string' && st.target ? 'element' : st.from ? 'inside' : 'element',
+                        fromX: f.x ?? '',
+                        fromY: f.y ?? '',
+                        toX: t.x ?? '',
+                        toY: t.y ?? '',
+                    };
+                },
+                build: (v) => {
+                    const selector = fv(v, 'selector');
+                    if (!selector) return '请填元素 A(或拖动所在元素)的选择器。';
+                    const step: Step = { type: 'drag', selector };
+                    if (inside(v)) {
+                        const nums = ['fromX', 'fromY', 'toX', 'toY'].map((k) => fnum(v, k));
+                        if (nums.some((n) => n === undefined || !Number.isFinite(n))) {
+                            return '元素内拖动要填齐起点和终点的 X、Y。';
+                        }
+                        const [x1, y1, x2, y2] = nums as number[];
+                        step.from = { x: x1, y: y1 };
+                        step.to = { x: x2, y: y2 };
+                    } else {
+                        const target = fv(v, 'target');
+                        if (!target) return '请填元素 B(放到哪)的选择器。';
+                        step.target = target;
+                    }
+                    const n = fnum(v, 'steps');
+                    if (n !== undefined) {
+                        if (!(n >= 2)) return '移动步数至少 2。';
+                        step.steps = Math.floor(n);
+                    }
+                    const timeout = fnum(v, 'timeout');
+                    if (timeout !== undefined) {
+                        if (!(timeout > 0)) return '超时要是大于 0 的数字。';
+                        step.timeout = Math.floor(timeout);
+                    }
+                    return step;
+                },
+            };
+        }
+        case 'assert': {
+            const c = (v: FormVals): string => fv(v, 'check');
+            const macroMode = macroAssertOnFail === 'continue' ? '继续跑' : '停下';
+            return {
+                title: '✅ 检查',
+                fields: [
+                    { key: 'name', label: '名字(可空)', kind: 'text', placeholder: '报告里显示' },
+                    { key: 'check', label: '检查什么', kind: 'select', options: ASSERT_CHECK_OPTIONS },
+                    { key: 'selector', label: '元素', kind: 'text', pick: true, showIf: (v) => c(v) !== 'urlContains' },
+                    { key: 'attr', label: '属性名', kind: 'text', placeholder: '如 data-state', showIf: (v) => c(v) === 'attrEquals' },
+                    {
+                        key: 'value',
+                        label: '期望值',
+                        kind: 'text',
+                        placeholder: '首尾空白会被忽略',
+                        showIf: (v) => ['textEquals', 'textContains', 'textMatches', 'attrEquals', 'urlContains'].includes(c(v)),
+                    },
+                    { key: 'flags', label: '正则标志', kind: 'text', placeholder: '如 i(可空)', showIf: (v) => c(v) === 'textMatches' },
+                    { key: 'count', label: '期望个数', kind: 'number', showIf: (v) => c(v) === 'count' },
+                    {
+                        key: 'visibleOnly',
+                        label: '只算看得见的元素',
+                        kind: 'checkbox',
+                        showIf: (v) => ['exists', 'notExists', 'count'].includes(c(v)),
+                    },
+                    { key: 'timeout', label: '最多等(毫秒)', kind: 'number', placeholder: '5000' },
+                    {
+                        key: 'onFail',
+                        label: '这条失败后',
+                        kind: 'select',
+                        options: [
+                            ['', `跟随整个宏(${macroMode})`],
+                            ['stop', '停下回放'],
+                            ['continue', '记下失败,继续跑'],
+                        ],
+                    },
+                    { key: '__macroContinue', label: '整个宏默认:检查失败也继续跑', kind: 'checkbox' },
+                ],
+                toForm: (st) => ({
+                    check: 'exists',
+                    ...st,
+                    visibleOnly: st.visibleOnly !== false,
+                    onFail: typeof st.onFail === 'string' ? st.onFail : '',
+                    __macroContinue: macroAssertOnFail === 'continue',
+                }),
+                build: (v) => {
+                    const check = c(v);
+                    const step: Step = { type: 'assert', check };
+                    const name = fv(v, 'name');
+                    if (name) step.name = name;
+                    if (check !== 'urlContains') {
+                        const selector = fv(v, 'selector');
+                        if (!selector) return '请填要检查的元素选择器。';
+                        step.selector = selector;
+                    }
+                    if (check === 'attrEquals') {
+                        const attr = fv(v, 'attr');
+                        if (!attr) return '请填属性名。';
+                        step.attr = attr;
+                    }
+                    if (['textEquals', 'textContains', 'textMatches', 'attrEquals', 'urlContains'].includes(check)) {
+                        // 期望值保留原样(回放时比较前会去首尾空白);正则不去空白
+                        const raw = typeof v.value === 'string' ? v.value : '';
+                        if (check === 'textMatches') {
+                            const flags = fv(v, 'flags');
+                            try {
+                                new RegExp(raw, flags);
+                            } catch (e) {
+                                return '正则写法有误:' + (e as Error).message;
+                            }
+                            if (flags) step.flags = flags;
+                        }
+                        step.value = raw;
+                    }
+                    if (check === 'count') {
+                        const n = fnum(v, 'count');
+                        if (n === undefined || !(n >= 0)) return '请填期望个数(不小于 0 的整数)。';
+                        step.count = Math.floor(n);
+                    }
+                    if (['exists', 'notExists', 'count'].includes(check) && v.visibleOnly === false) {
+                        step.visibleOnly = false;
+                    }
+                    const timeout = fnum(v, 'timeout');
+                    if (timeout !== undefined) {
+                        if (!(timeout > 0)) return '超时要是大于 0 的数字。';
+                        step.timeout = Math.floor(timeout);
+                    }
+                    const onFail = fv(v, 'onFail');
+                    if (onFail === 'stop' || onFail === 'continue') step.onFail = onFail;
+                    // 宏级设置随这张表单一起改(不写进步骤本身)
+                    macroAssertOnFail = v.__macroContinue === true ? 'continue' : undefined;
+                    return step;
+                },
+            };
+        }
+        case 'session':
+            return {
+                title: '👥 切换会话(账号)',
+                fields: [
+                    { key: 'name', label: '会话名字', kind: 'text', placeholder: 'default = 开始时的会话' },
+                    { key: 'url', label: '新建时先打开(可空)', kind: 'text', placeholder: 'https://…' },
+                ],
+                toForm: (st) => ({ ...st }),
+                build: (v) => {
+                    const name = fv(v, 'name') || 'default';
+                    const step: Step = { type: 'session', name };
+                    const url = fv(v, 'url');
+                    if (url) step.url = url;
+                    return step;
+                },
+            };
+        default:
+            return null;
+    }
+}
+
+/**
+ * 在 (x, y) 打开某类步骤的表单(替换掉当前菜单)。init 为步骤对象(修改)或空对象(新增)。
+ * 「🎯 点选」会暂时关掉表单进入拾取,选中后带着已填内容在原处重新打开。
+ */
+function openStepForm(
+    x: number,
+    y: number,
+    type: string,
+    init: FormVals,
+    onSave: (built: Step, context?: unknown) => void,
+    initIsFormVals = false,
+    pickedContext?: unknown
+): void {
+    const spec = stepFormSpec(type);
+    if (!spec) {
+        return;
+    }
+    closeStepContextMenu();
+    const vals: FormVals = initIsFormVals ? init : spec.toForm(init);
+    let context = pickedContext; // 点选时抓到的元素上下文(供离线 AI 校正)
+    const menu = document.createElement('div');
+    menu.className = 'ctx-menu step-form';
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    const wrap = document.createElement('div');
+    wrap.className = 'ctx-menu-input';
+    const title = document.createElement('div');
+    title.className = 'ctx-menu-label';
+    title.textContent = spec.title;
+    wrap.appendChild(title);
+
+    const rows: Array<{ field: StepFormField; row: HTMLElement }> = [];
+    const refresh = (): void => {
+        for (const { field, row } of rows) {
+            row.hidden = !!field.showIf && !field.showIf(vals);
+        }
+        clampCtxMenu(menu);
+    };
+    for (const field of spec.fields) {
+        const row = document.createElement('div');
+        row.className = 'step-form-row';
+        const label = document.createElement('span');
+        label.className = 'step-form-label';
+        label.textContent = field.label;
+        if (field.kind === 'checkbox') {
+            const lab = document.createElement('label');
+            lab.className = 'ctx-menu-check';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = vals[field.key] === true;
+            box.addEventListener('change', () => {
+                vals[field.key] = box.checked;
+                refresh();
+            });
+            const txt = document.createElement('span');
+            txt.textContent = field.label;
+            lab.appendChild(box);
+            lab.appendChild(txt);
+            row.appendChild(lab);
+        } else if (field.kind === 'select') {
+            row.appendChild(label);
+            const sel = document.createElement('select');
+            for (const [value, text] of field.options ?? []) {
+                const opt = document.createElement('option');
+                opt.value = value;
+                opt.textContent = text;
+                sel.appendChild(opt);
+            }
+            const cur = typeof vals[field.key] === 'string' ? (vals[field.key] as string) : '';
+            sel.value = (field.options ?? []).some(([value]) => value === cur) ? cur : (field.options?.[0]?.[0] ?? '');
+            vals[field.key] = sel.value;
+            sel.addEventListener('change', () => {
+                vals[field.key] = sel.value;
+                refresh();
+            });
+            row.appendChild(sel);
+        } else {
+            row.appendChild(label);
+            const input = document.createElement('input');
+            input.type = field.kind === 'number' ? 'number' : 'text';
+            const cur = vals[field.key];
+            input.value = typeof cur === 'string' || typeof cur === 'number' ? String(cur) : '';
+            if (field.placeholder) input.placeholder = field.placeholder;
+            input.addEventListener('input', () => {
+                vals[field.key] = input.value;
+            });
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') save();
+            });
+            row.appendChild(input);
+            if (field.pick) {
+                const pickBtn = document.createElement('button');
+                pickBtn.type = 'button';
+                pickBtn.className = 'step-form-pick';
+                pickBtn.textContent = '🎯';
+                pickBtn.title = '在页面上点选元素';
+                pickBtn.addEventListener('click', () => {
+                    closeStepContextMenu();
+                    requestPick((selector, _fp, ctx) => {
+                        vals[field.key] = selector;
+                        // 只有「主元素」的上下文才挂到步骤上(拖动的元素 B 不挂)
+                        openStepForm(x, y, type, vals, onSave, true, field.key === 'selector' ? ctx : context);
+                    });
+                    if (!pendingPick) {
+                        // 页面没就绪进不了拾取:把表单原样开回来
+                        openStepForm(x, y, type, vals, onSave, true, context);
+                    }
+                });
+                row.appendChild(pickBtn);
+            }
+        }
+        rows.push({ field, row });
+        wrap.appendChild(row);
+    }
+
+    const err = document.createElement('div');
+    err.className = 'step-form-err';
+    const btns = document.createElement('div');
+    btns.className = 'step-form-btns';
+    const okBtn = document.createElement('button');
+    okBtn.textContent = '确定';
+    okBtn.className = 'ok';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', () => closeStepContextMenu());
+    btns.appendChild(okBtn);
+    btns.appendChild(cancelBtn);
+    wrap.appendChild(err);
+    wrap.appendChild(btns);
+    menu.appendChild(wrap);
+
+    function save(): void {
+        const built = spec!.build(vals);
+        if (typeof built === 'string') {
+            err.textContent = built;
+            clampCtxMenu(menu);
+            return;
+        }
+        if (context && typeof built.selector === 'string') {
+            attachCapture(built, context);
+        }
+        closeStepContextMenu();
+        onSave(built, context);
+    }
+    okBtn.addEventListener('click', save);
+
+    mountCtxMenu(menu);
+    refresh();
+    const first = menu.querySelector('input:not([type="checkbox"]), select') as HTMLElement | null;
+    first?.focus();
+}
+
+/** 把表单组装好的步骤插到 at 位置 */
+function insertBuiltStep(at: number, step: Step): void {
+    const clamped = Math.max(0, Math.min(at, steps.length));
+    steps.splice(clamped, 0, step);
+    renderSteps();
+    logLocal(`已在第 ${clamped + 1} 步位置添加:${describeStep(step)}`);
+}
+
+/** 用表单组装好的步骤就地改写原步骤(保住对象身份、来源 URL;选择器变了就丢弃旧的元素上下文) */
+function replaceStepInPlace(target: Step, built: Step): void {
+    const i = steps.indexOf(target);
+    if (i < 0) {
+        logLocal('该步骤已不存在,修改未保存。', 'error');
+        return;
+    }
+    const keepUrl = target.recordedUrl;
+    const keepCid = built.cid ?? (built.selector === target.selector ? target.cid : undefined);
+    for (const k of Object.keys(target)) {
+        delete target[k];
+    }
+    Object.assign(target, built);
+    if (keepUrl !== undefined) target.recordedUrl = keepUrl;
+    if (keepCid !== undefined) target.cid = keepCid;
+    else delete target.cid;
+    renderSteps();
+    logLocal(`步骤 #${i + 1} 已修改:${describeStep(target)}`);
 }
 
 /** 在指定位置插入一个人工介入暂停步骤 */
@@ -1960,6 +2545,9 @@ function buildMacro(): Macro {
     const picked = selectedPluginSpecs();
     if (picked.length > 0) {
         macro.postProcess = picked;
+    }
+    if (macroAssertOnFail) {
+        macro.assertOnFail = macroAssertOnFail;
     }
     return macro;
 }
@@ -2901,6 +3489,22 @@ function backfillRecordedUrls(urls?: (string | null)[]): void {
     }
 }
 
+/** 把每条检查的结果和总结果打到日志区(没有检查步骤就不打) */
+function reportAssertions(result: RunResult): void {
+    const list = result.assertions ?? [];
+    if (list.length === 0) {
+        return;
+    }
+    const failed = list.filter((a) => !a.passed);
+    logLocal(
+        `验收${result.verdict === 'pass' ? '通过' : '失败'}:检查共 ${list.length} 条,通过 ${list.length - failed.length} 条,失败 ${failed.length} 条。`,
+        result.verdict === 'pass' ? 'info' : 'error'
+    );
+    for (const a of failed) {
+        logLocal(`  ✗ ${a.message}${a.screenshot ? ' 截图:' + a.screenshot : ''}`, 'error');
+    }
+}
+
 function reportRunResult(result: RunResult, opts?: { fromEditor?: boolean }): void {
     const fromEditor = opts?.fromEditor !== false; // 默认视为编辑区自身的宏
     if (result.cancelled) {
@@ -2912,6 +3516,7 @@ function reportRunResult(result: RunResult, opts?: { fromEditor?: boolean }): vo
     if (fromEditor) {
         backfillRecordedUrls(result.stepUrls);
     }
+    reportAssertions(result);
     if (result.ok) {
         lastRows = result.rows ?? [];
         const dlCount = result.downloads?.length ?? 0;
@@ -2991,6 +3596,8 @@ saveBtn.addEventListener('click', async () => {
 function applyLoadedMacro(loaded: { macro: Macro; captures: MacroCaptures | null; filePath: string }): void {
     const macro = loaded.macro;
     nameInput.value = macro.name ?? '';
+    macroAssertOnFail =
+        macro.assertOnFail === 'continue' || macro.assertOnFail === 'stop' ? macro.assertOnFail : undefined;
     steps = Array.isArray(macro.steps) ? (macro.steps as Step[]) : [];
     collapsedUrlGroups.clear(); // 换宏重置 URL 分组折叠态(集合按 URL 字符串记忆,不随数组替换自动清)
     markedColors.clear(); // 换宏清空标记(relinkCaptures 会重建 cid/对象引用,标记必清)
@@ -4485,7 +5092,7 @@ async function runSelectedMacros(): Promise<void> {
             try {
                 const result = await invokeRunMacro(loaded.macro, filePath);
                 reportRunResult(result, { fromEditor: false });
-                if (result.ok) {
+                if (result.ok && result.verdict !== 'fail') {
                     okCount += 1;
                 } else if (!result.cancelled) {
                     failCount += 1;
