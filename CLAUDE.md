@@ -50,6 +50,7 @@
 - `黑盒逆向分析方法论.html` — 从网络边界逆推内部逻辑的 8 步通用方法论
 - `xlsxIntgration融合设计.html` — 与外部 Python 银行整合项目的融合评估(仅设计)
 - `优化分析清单.html` — 2026-10-23 全仓只读分析的待办(真毛病/性能/无用代码/重复/结构),临时记录、未改代码
+- `MCP服务设计.html` — 给外部 AI agent 用的 MCP 服务(跑宏/查进度/暂停接手/取结果)设计稿
 - `打包指南.md` — Win/Mac 安装包打包(本地 + GitHub Actions `build-win.yml` / `build-mac.yml`)
 - `examples/` — 演示宏 `demo-macro.json` / `demo-list-action.json` / 验收示例 `demo-acceptance.json` · `demo-two-sessions.json` + `request-rules.example.json`
 - `macros/1epin*.json` — 1epin.com 三条成品线(订单/付款/Pin 码),状态与边界见 `开发计划.md`「业务宏库」

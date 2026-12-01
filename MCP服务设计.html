@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>macro MCP 服务设计</title>
+<style>
+    :root { --fg:#1d2330; --muted:#5b6475; --line:#dde2ea; --bg:#fff; --soft:#f4f7fb; --accent:#1f6feb; --warn:#b4540a; }
+    body { font-family: system-ui, "Microsoft YaHei", sans-serif; color:var(--fg); background:var(--bg);
+           max-width: 980px; margin: 0 auto; padding: 24px 20px 60px; line-height: 1.7; }
+    h1 { font-size: 26px; margin-bottom: 4px; }
+    h2 { font-size: 20px; margin-top: 36px; padding-bottom: 6px; border-bottom: 2px solid var(--line); }
+    h3 { font-size: 16px; margin-top: 22px; }
+    .sub { color: var(--muted); margin-top: 0; }
+    code { background: var(--soft); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+    pre { background: var(--soft); padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.5; }
+    .box { border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; margin: 12px 0; background: var(--soft); }
+    .warn { border-left: 4px solid var(--warn); }
+    table { border-collapse: collapse; width: 100%; font-size: 14px; }
+    .tw { overflow-x: auto; }
+    th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: var(--soft); }
+    li { margin: 3px 0; }
+</style>
+</head>
+<body>
+
+<h1>macro MCP 服务设计</h1>
+<p class="sub">2026-12-01 · 分支 feature/acceptance-steps · 状态:待审</p>
+
+<h2>1. 目标</h2>
+<p>别的项目的 AI agent 不读本项目源码,也能用本项目的回放引擎做网页验收:跑宏、查进度、在 <code>pause</code> 暂停点接手、取结构化结果。</p>
+<ul>
+    <li><b>通用</b>:不认识任何具体项目。建账号、造数据、删数据由调用方在跑宏前后做,或在暂停点接手时做。</li>
+    <li><b>复用引擎</b>:回放一律走 <code>src/core</code> 的 <code>MacroRunner</code>;不影响 Electron 应用和 <code>scripts/run-macro.mjs</code>。</li>
+    <li><b>不做</b>:随意浏览网页(交给 Playwright MCP)、执行任意 JS、HTTP 传输。</li>
+</ul>
+
+<h2>2. 已定决策</h2>
+<div class="tw"><table>
+<tr><th>事项</th><th>结论</th></tr>
+<tr><td>传输方式</td><td>只用 stdio。stdio 下客户端断开 = 服务进程退出,所以运行状态和结果实时存盘,重启后仍能按 runId 查已结束的运行;重启时没跑完的标「已中断」。</td></tr>
+<tr><td>步骤说明来源</td><td>手写说明表 <code>src/mcp/step-schema.ts</code>;单测用 TypeScript 编译器读 <code>macro-types.ts</code>,逐类型比对字段名、是否必填、可选值。</td></tr>
+<tr><td>引擎改动</td><td>只加不改,共 3 处(见 §4)。日志不改引擎,由 MCP 换掉 <code>console.log</code>。</td></tr>
+<tr><td>打包</td><td>不带 MCP:SDK 和 zod 进 devDependencies,<code>build.files</code> 排除 <code>dist/mcp</code>,安装包与现在一致。</td></tr>
+<tr><td>snapshot</td><td>由浅入深的页面骨架,不分页、不截断(见 §6.10)。</td></tr>
+<tr><td>暂停占名额</td><td>占。暂停期间排队的宏等它继续 / 取消 / 超时。</td></tr>
+<tr><td>allowedRoots 缺省</td><td>启动目录,stderr 提示一句。</td></tr>
+</table></div>
+
+<h2>3. 文件结构</h2>
+<pre>src/mcp/
+  server.ts        入口:先把 console.log 改写到 stderr,读配置,建 McpServer + StdioServerTransport,注册工具,处理退出
+  config.ts        命令行参数 + 环境变量 → { allowedRoots, outputDir, browser, headless, maxConcurrent }
+  step-schema.ts   步骤 / 检查 / 宏顶层字段说明表(macro_schema 与 validate 共用)
+  validate.ts      静态检查 + {{占位}} 替换;纯逻辑,不开浏览器
+  paths.ts         路径限制:realpath 后判断是否落在 allowedRoots 内
+  run-manager.ts   运行管理:排队、状态机、暂停/继续、取消、按次收日志、存盘、启动时把残留运行标「已中断」
+  inspect.ts       暂停时的 screenshot / snapshot / query
+  tools.ts         11 个工具:zod 校验参数 → 调上面模块 → 组装返回</pre>
+<p>由主 <code>tsconfig.json</code> 一起编译,产物 <code>dist/mcp/server.js</code>,不依赖 Electron。若 SDK 的子路径导入在当前 <code>moduleResolution: Node</code> 下解析不了,给 <code>src/mcp</code> 单独加一个 tsconfig 并挂进 <code>npm run build</code>。</p>
+
+<h2>4. 引擎改动(只加不改)</h2>
+<ol>
+    <li><b>按次设有头 / 无头</b>:<code>SessionOptions</code> 加 <code>headless?: boolean</code>;不传时仍读 <code>MACRO_HEADLESS</code>。</li>
+    <li><b>进度回调</b>:<code>MacroRunner.setObserver({ onStepStart(index, total, step, desc), onAssert(result) })</code>,用 setter 注入,不动构造签名。</li>
+    <li><b>暂停时提供页面</b>:<code>run()</code> 里的会话表、当前会话名、当前活动页提升为实例字段(运行结束清空),新增:
+        <ul>
+            <li><code>getSessionPage(name?)</code>:取某会话当前页,没有则返回 null;</li>
+            <li><code>listSessions()</code>:当前所有会话名;</li>
+            <li><code>tryStep(step, session?)</code>:在该会话当前页执行一步,复用 <code>executeStep</code> / <code>runAssert</code>,返回结果,不写入本次运行的检查列表;<code>pause</code> / <code>session</code> 拒绝。</li>
+        </ul>
+    </li>
+</ol>
+<p>不改原有行为:桌面程序和 <code>run-macro.mjs</code> 不调用这些接口。用现有 <code>npm test</code> 回归验证。</p>
+
+<h2>5. 运行模型</h2>
+<h3>5.1 状态</h3>
+<p>排队 <code>queued</code> → 运行中 <code>running</code> ⇄ 已暂停 <code>paused</code> → 已结束 <code>finished</code> / 已取消 <code>cancelled</code> / 已中断 <code>interrupted</code>(服务重启时残留)。</p>
+<p>结论 <code>verdict</code>:<code>pass</code> / <code>fail</code> / <code>cancelled</code> / <code>interrupted</code>。</p>
+<h3>5.2 暂停的接法</h3>
+<p>构造 <code>MacroRunner</code> 时传 <code>onPause</code>:</p>
+<ul>
+    <li><code>handoff</code>(默认):回调返回一个等待中的 Promise,状态切 <code>paused</code>;<code>macro_resume</code> 时放行。<code>pause</code> 步骤自己的 <code>timeout</code> 仍由引擎计时,超时算这一步失败。</li>
+    <li><code>fail</code>:回调直接抛「无人值守模式不允许人工介入暂停」,这一步失败。</li>
+</ul>
+<h3>5.3 日志</h3>
+<p><code>server.ts</code> 最先执行:把 <code>console.log / info / debug</code> 改写到 stderr。再包一层:每行日志按 <code>AsyncLocalStorage</code> 里的 runId 分到对应运行;取不到 runId 且当前只有一个运行在跑时,归给它。每次运行内存留最后 200 行,完整日志写入 <code>run.log</code>。</p>
+<h3>5.4 存盘</h3>
+<pre>outputDir/runs/&lt;runId&gt;/
+  status.json    状态一变就重写(原子写:先写临时文件再改名)
+  result.json    结束时写,即 macro_result 的内容
+  run.log        完整日志
+  errors/        截图(作为本次运行的 MacroRunner errorDir)
+  downloads/ …   引擎的下载 / 时间线等目录也指到这里</pre>
+<p>runId 形如 <code>20261201-153012-a7f3</code>。服务启动时扫描 <code>runs/</code>,把状态仍为排队 / 运行中 / 已暂停的改为 <code>interrupted</code>。</p>
+<h3>5.5 排队</h3>
+<p><code>maxConcurrent</code> 默认 1,先到先跑。暂停的运行占名额。排队中可取消;<code>macro_status</code> 对排队的运行给出位次和「在等哪些 runId」。</p>
+
+<h2>6. 工具</h2>
+<p>步骤序号一律从 1 开始。所有错误以 MCP <code>isError: true</code> 返回中文,写明哪个参数、为什么不行。</p>
+
+<h3>6.1 macro_schema</h3>
+<p>无参数。返回:宏顶层字段(<code>name</code> <code>version</code> <code>steps</code> <code>assertOnFail</code> <code>baseDir</code>;<code>extract</code> / <code>postProcess</code> 各一句整体说明,不展开)、15 种步骤的字段(类型、必填、可选值、说明)、8 种检查各自要填的字段,以及通用标记字段(<code>pagination</code> 等)。</p>
+
+<h3>6.2 macro_validate</h3>
+<p>参数:<code>file</code> 或 <code>macro</code>(二选一)、<code>vars?</code>。返回 <code>{ ok, errors[], warnings[] }</code>,每条含 <code>step</code>(第几步,顶层问题为空)、<code>type</code>、<code>field</code>、<code>message</code>。</p>
+<ul>
+    <li>错误:不认识的步骤类型;缺必填字段;字段类型不对;检查缺它要的字段;上传文件不存在或超出 allowedRoots;<code>baseDir</code> 超出 allowedRoots;<code>steps</code> 里还有没替换的 <code>{{占位}}</code>。</li>
+    <li>警告:未知字段(引擎会忽略);<code>extract</code> / <code>postProcess</code> 里的 <code>{{ }}</code>(可能是文件名模板)。</li>
+</ul>
+<p>相对路径:<code>file</code> 方式按宏文件目录解析 <code>baseDir</code>(与 <code>run-macro.mjs</code> 一致);<code>macro</code> 方式没写 <code>baseDir</code> 时用第一个 allowedRoot。</p>
+
+<h3>6.3 macro_run</h3>
+<p>参数:<code>file</code> / <code>macro</code>、<code>vars</code>、<code>headless</code>、<code>assertOnFail</code>、<code>actionTimeoutMs</code>(默认 20000,对应引擎的单动作超时)、<code>pauseMode</code>(<code>handoff</code> 默认 / <code>fail</code>)、<code>label</code>。</p>
+<p>先替换占位再跑一遍 validate,有错误直接拒绝并返回错误清单。通过则立即返回 <code>{ runId, status, queuePosition }</code>。</p>
+
+<h3>6.4 macro_wait</h3>
+<p>参数:<code>runId</code>、<code>until</code>(<code>paused</code> / <code>finished</code> / <code>any</code>)、<code>timeoutMs</code>(默认 30000,上限 60000)。返回同 macro_status,另加 <code>reached</code>。<code>finished</code> 指任一终态;<code>any</code> 指状态发生任何变化或已在终态 / 暂停。</p>
+
+<h3>6.5 macro_status</h3>
+<p>返回:<code>runId</code>、<code>label</code>、状态、当前步(第几步 / 共几步、类型、一句话描述)、已用时间、检查通过数 / 失败数;暂停时加 <code>pause { step, reason, timeoutMs, pausedMs }</code>;排队时加 <code>queuePosition</code> 和 <code>waitingFor[]</code>。</p>
+
+<h3>6.6 macro_resume / 6.7 macro_cancel</h3>
+<p>resume:不在已暂停就报错,写明当前状态。cancel:排队中直接出队;运行中 / 已暂停调 <code>runner.cancel()</code> 关浏览器;已在终态报错。</p>
+
+<h3>6.8 macro_result</h3>
+<p>参数:<code>runId</code>、<code>includeImages</code>。未结束报错,提示先 macro_wait。返回:</p>
+<ul>
+    <li>结论;出错步骤(第几步、类型、错误信息、截图路径);</li>
+    <li>每条检查:第几步、名字、是否通过、期望、实际、会话、截图路径;</li>
+    <li>开始 / 结束时间、日志最后 200 行、<code>run.log</code> 路径;</li>
+    <li>有提取 / 下载时:提取行数、下载文件列表;</li>
+    <li><code>result.json</code> 路径。</li>
+</ul>
+<p><code>includeImages=true</code>:附失败截图(出错步骤优先,再按检查顺序)作为 MCP 图片,最多 5 张。</p>
+
+<h3>6.9 macro_runs</h3>
+<p>参数 <code>limit</code>(默认 20)。列最近运行(含重启前存盘的):runId、label、状态、结论、开始时间。</p>
+
+<h3>6.10 macro_inspect(仅已暂停)</h3>
+<p>参数:<code>runId</code>、<code>session?</code>(缺省当前会话)、<code>action</code>。</p>
+<ul>
+    <li><code>screenshot</code>:<code>selector?</code> 截元素,否则整页;返回图片,同时存盘给出路径。</li>
+    <li><code>snapshot</code>:<code>mode</code> = <code>dom</code>(默认)/ <code>aria</code>;<code>selector?</code> 为展开起点;<code>depth</code> 默认 3;<code>includeHidden</code> 默认 false。取的是渲染后的当前页面,不含 iframe 和 Shadow DOM 内部。压缩规则:
+        <ul>
+            <li>超过深度的子树折叠成「▸ 下面还有 N 个元素」;</li>
+            <li>看不见的元素不列,只记「另有 N 个隐藏元素」;</li>
+            <li>连续的同结构兄弟只列前 3 个,写「同结构还有 N 个」;</li>
+            <li>属性只留 <code>id</code> <code>data-*</code> <code>name</code> <code>role</code> <code>aria-label</code> <code>type</code> <code>href</code> 和简短 class;</li>
+            <li>长文字只显示开头并标全长,全文用 <code>query</code> 取。</li>
+        </ul>
+        每处省略都标明数量和取法,不静默丢弃。</li>
+    <li><code>query</code>:<code>selector</code>、<code>limit</code>(默认 10)、<code>attrs?</code>;返回匹配总数,以及前 N 个的可见性、完整文字、指定属性值。</li>
+</ul>
+
+<h3>6.11 macro_try_step(仅已暂停)</h3>
+<p>参数:<code>runId</code>、<code>session?</code>、<code>step</code>(宏步骤格式)。先按说明表校验;<code>pause</code> / <code>session</code> 拒绝;上传路径受 allowedRoots 限制。返回:成功与否、用时、错误信息、执行后网址;<code>assert</code> 另给期望 / 实际 / 是否通过。不计入本次运行的检查结果。</p>
+
+<h2>7. 启动参数</h2>
+<div class="tw"><table>
+<tr><th>命令行</th><th>环境变量</th><th>缺省</th></tr>
+<tr><td><code>--allowed-root &lt;目录&gt;</code>(可多次)</td><td><code>MACRO_MCP_ALLOWED_ROOTS</code>(用系统路径分隔符分开)</td><td>启动目录,stderr 提示</td></tr>
+<tr><td><code>--output-dir &lt;目录&gt;</code></td><td><code>MACRO_MCP_OUTPUT_DIR</code></td><td>第一个 allowedRoot 下的 <code>.macro-mcp/</code></td></tr>
+<tr><td><code>--browser chrome|chromium</code></td><td><code>MACRO_MCP_BROWSER</code></td><td><code>chrome</code>(没装自动退回 Chromium)</td></tr>
+<tr><td><code>--headless</code> / <code>--headed</code></td><td><code>MACRO_MCP_HEADLESS=1|0</code></td><td>有头</td></tr>
+<tr><td><code>--max-concurrent &lt;n&gt;</code></td><td><code>MACRO_MCP_MAX_CONCURRENT</code></td><td>1</td></tr>
+</table></div>
+<p>两边都写时命令行优先。参数不合法时在 stderr 写中文原因并以非零码退出。</p>
+
+<h2>8. 路径限制</h2>
+<p>宏文件、<code>baseDir</code>、上传文件都要通过:先 <code>path.resolve</code>,存在的路径再 <code>fs.realpath</code>(防符号链接);判断规则是与某个 allowedRoot 的相对路径不以 <code>..</code> 开头且不是绝对路径(防跨盘符);Windows 下大小写不敏感比较。<code>outputDir</code> 不受此限制。</p>
+
+<h2>9. 退出</h2>
+<ul>
+    <li>触发:stdin 关闭(客户端断开,Windows 下主要靠它)、<code>SIGINT</code>、<code>SIGTERM</code>、<code>SIGHUP</code>。</li>
+    <li>动作:不再接新运行 → 清空队列 → 所有运行 <code>cancel()</code> → 最多等 10 秒 → 未结束的写 <code>interrupted</code> → 退出。</li>
+    <li>被强杀:靠 Playwright 与浏览器之间的管道断开,浏览器自行退出;端到端测试验证。</li>
+</ul>
+
+<h2>10. 依赖</h2>
+<p><code>@modelcontextprotocol/sdk</code>、<code>zod</code> 进 devDependencies,版本写死(选发布满两周的稳定版)。<code>build.files</code> 加 <code>!dist/mcp</code>、<code>!dist/mcp/**</code>。</p>
+
+<h2>11. 测试</h2>
+<p>按仓库惯例写成 <code>scripts/verify-mcp-*.mjs</code>,登记到 <code>scripts/run-tests.mjs</code>。</p>
+<h3>单测(unit 组,不开浏览器)</h3>
+<ul>
+    <li>说明表与 <code>macro-types.ts</code> 一致:步骤类型集合、每类字段名、必填性、<code>AssertCheck</code> / <code>AssertOnFail</code> 可选值;再造一个多字段的假类型文件确认测试真能抓到不一致。</li>
+    <li>占位替换:嵌套对象 / 数组、未提供的变量保留并被 validate 报出、值里含 <code>{{</code>。</li>
+    <li>路径限制:<code>..</code>、符号链接、另一盘符、大小写。</li>
+    <li>validate 各类错误与警告,定位到第几步。</li>
+</ul>
+<h3>端到端(e2e 组,无头)</h3>
+<p>被测网页 <code>acceptance-demo-server.mjs</code>(随机端口),MCP 官方客户端以 stdio 启动服务:</p>
+<ol>
+    <li>validate → 2. run(宏里带 pause) → 3. wait 到 paused → 4. inspect(screenshot、snapshot、query) → 5. try_step → 6. resume → 7. wait 到 finished → 8. result(含一条故意失败的检查,includeImages 拿到截图)。</li>
+</ol>
+<p>另测:cancel;<code>pauseMode=fail</code>;两个宏排队(第二个先 queued,第一个结束后才 running);stdout 纯净(直接起子进程读原始 stdout,逐行必须是合法 JSON-RPC);重启后 macro_runs / macro_result 能查到旧运行、残留运行为 interrupted。</p>
+<h3>回归</h3>
+<p>改完跑现有 <code>npm test</code>,确认 Electron 侧与 <code>run-macro.mjs</code> 不受影响。</p>
+
+<h2>12. 文档</h2>
+<ul>
+    <li>README 加一节:<code>.mcp.json</code> 注册示例、各工具说明、从 run 到 result 的完整示例。</li>
+    <li><code>CLAUDE.md</code> 文档地图登记本文件;<code>开发计划.md</code> 新增「MCP 服务」模块。</li>
+</ul>
+
+</body>
+</html>
