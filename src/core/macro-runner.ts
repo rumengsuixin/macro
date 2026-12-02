@@ -31,6 +31,7 @@ import type {
     RunError,
     ExtractRow,
     OnPause,
+    RunObserver,
     OnHold,
     HoldDecision,
     SessionOptions,
@@ -291,6 +292,15 @@ export class MacroRunner {
     private sessionBrowser: Browser | null = null;
     /** 本次回放上传步骤解析相对路径的基准目录(取自 macro.baseDir,缺省当前工作目录) */
     private uploadBaseDir = process.cwd();
+    /** 进度观察者(可选,由 setObserver 注入;桌面程序不用) */
+    private observer: RunObserver | null = null;
+    /** 本次 run 的会话访问口(run 进行中才有值;供 getSessionPage / tryStep 用) */
+    private sessionAccess: {
+        current: () => string;
+        names: () => string[];
+        page: (name: string) => Page | null;
+        context: (name: string) => BrowserContext | null;
+    } | null = null;
 
     // --- 请求改写/记录的运行期热更新状态(main 侧 fs.watchFile 改动即经 updateRequestRules 推入) ---
     /** 改写 route handler:只建一次,注册/注销都用同一引用 */
@@ -447,6 +457,50 @@ export class MacroRunner {
         this.resume = store;
     }
 
+    /** 注入进度观察者:每开始一步、每做完一条检查回调一次(可选;不注入则不回调) */
+    setObserver(observer: RunObserver | null): void {
+        this.observer = observer;
+    }
+
+    /** 回放进行中时的会话情况;未在回放时 current 为 null、names 为空 */
+    listSessions(): { current: string | null; names: string[] } {
+        const a = this.sessionAccess;
+        return a ? { current: a.current(), names: a.names() } : { current: null, names: [] };
+    }
+
+    /** 取某会话当前停留的页面(缺省当前会话);未在回放、会话不存在或页面已关返回 null */
+    getSessionPage(name?: string): Page | null {
+        const a = this.sessionAccess;
+        if (!a) {
+            return null;
+        }
+        return a.page(name ?? a.current());
+    }
+
+    /**
+     * 在回放进行中(典型是暂停时)对某会话当前页临时执行一步,不计入本次回放的检查结果。
+     * assert 返回检查结果(失败不抛);其它步骤成功返回 null、失败抛中文错误。pause / session 不允许。
+     */
+    async tryStep(step: Step, name?: string): Promise<AssertResult | null> {
+        const a = this.sessionAccess;
+        if (!a) {
+            throw new Error('当前没有正在进行的回放,无法临时执行步骤。');
+        }
+        if (step.type === 'pause' || step.type === 'session') {
+            throw new Error(`临时执行不支持「${step.type}」步骤。`);
+        }
+        const sessionName = name ?? a.current();
+        const page = a.page(sessionName);
+        if (!page) {
+            throw new Error(`会话「${sessionName}」不存在或没有打开的页面。`);
+        }
+        if (step.type === 'assert') {
+            return this.runAssert(page, step, -1, sessionName);
+        }
+        await this.executeStep(page, step, -1, a.context(sessionName) ?? undefined);
+        return null;
+    }
+
     /**
      * 请求停止当前回放(由主进程在收到「停止」信号时调用,依赖倒置——core 不依赖 Electron)。
      * 置取消标志让主循环干净退出;并主动关闭 context 以**立即打断**正在 await 的 Playwright
@@ -567,8 +621,8 @@ export class MacroRunner {
                 context = taken.context;
                 page = taken.page;
             } else {
-                // 默认有头(回放可视);设置 MACRO_HEADLESS=1 可无头运行(便于自动化测试)
-                const headless = process.env.MACRO_HEADLESS === '1';
+                // 默认有头(回放可视);会话选项 headless 优先,缺省看环境变量 MACRO_HEADLESS=1(便于自动化测试)
+                const headless = this.session.headless ?? process.env.MACRO_HEADLESS === '1';
 
                 // 反检测加固:去掉自动化开关与 infobar,抑制 navigator.webdriver(对所有内核生效)
                 const hardenedArgs = [
@@ -812,6 +866,27 @@ export class MacroRunner {
                 }
             };
             const curSlot = (): SessionSlot => sessions.get(curSession) as SessionSlot;
+            // 暴露给外部(MCP 暂停时查看页面 / 临时执行一步):读的是本次 run 的实时局部状态,run 结束即清空
+            this.sessionAccess = {
+                current: () => curSession,
+                names: () => [...sessions.keys()],
+                page: (name: string): Page | null => {
+                    const slot = sessions.get(name);
+                    if (!slot) {
+                        return null;
+                    }
+                    if (name === curSession) {
+                        return activePage && !activePage.isClosed() ? activePage : null;
+                    }
+                    if (slot.lastPage && !slot.lastPage.isClosed()) {
+                        return slot.lastPage;
+                    }
+                    return (
+                        [...livePages].reverse().find((p) => !p.isClosed() && p.context() === slot.context) ?? null
+                    );
+                },
+                context: (name: string): BrowserContext | null => sessions.get(name)?.context ?? null,
+            };
 
             for (let i = 0; i < macro.steps.length; i += 1) {
                 currentStepIndex = i;
@@ -829,12 +904,14 @@ export class MacroRunner {
                     continue;
                 }
                 logInfo(`第 ${i + 1}/${macro.steps.length} 步:${describeStep(step)} —— 执行中`);
+                this.observer?.onStepStart?.(i, macro.steps.length, step, describeStep(step));
                 if (step.type === 'session') {
                     await switchSession(step);
                 } else if (step.type === 'assert') {
                     // 检查不走回放档的出错策略(跳过/重试会把失败吞掉),失败与否只看 onFail
                     const r = await this.runAssert(activePage, step, i, curSession);
                     assertions.push(r);
+                    this.observer?.onAssert?.(r);
                     if (!r.passed) {
                         const mode: AssertOnFail = step.onFail ?? macro.assertOnFail ?? 'stop';
                         if (mode === 'stop') {
@@ -987,6 +1064,7 @@ export class MacroRunner {
             await this.detachAllDumpCdp(); // 卸载 dump CDP 会话(须早于 context 关闭,同重发定时器)
             this.dumpPages.clear();
             this.activePage = null; // 清活动页引用(重发用它);run 结束后页面即将关闭
+            this.sessionAccess = null; // 页面即将关闭,不再对外提供
             // 先关 session 步骤新建的会话(接管模式下它们是我们在对方浏览器里开的,必须自己关掉)
             for (const c of this.extraContexts) {
                 try {

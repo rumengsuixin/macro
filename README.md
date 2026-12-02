@@ -291,6 +291,95 @@ node scripts/test-ai.mjs webextract "采集标题和价格"
 
 > 自检会连 Gateway、认证、发样例 HTML 给 agent,并打印返回的规则 JSON。失败时打印原始回复便于排查。
 
+## MCP 服务(给 AI agent 跑宏)
+
+别的项目里的 AI agent(如 Claude Code)不读本项目源码,也能通过 MCP 用本项目的回放引擎做网页验收:跑宏、查进度、在 `pause` 暂停点接手查看页面、取结构化结果。设计见 `MCP服务设计.html`。
+
+- 只做 macro 独有的部分。随意浏览网页请用 Playwright MCP;本服务暂停时查看的是**宏自己的浏览器**(带宏跑出来的登录状态)。
+- 不认识任何具体项目。建账号、造数据、删数据由调用方在跑宏前后做,或在暂停点接手时做。
+- 不提供执行任意 JS 的工具。
+- 只在源码目录用(先 `npm install && npm run build`);打包后的桌面应用不带 MCP。
+
+### 注册到 Claude Code
+
+在调用方项目根目录的 `.mcp.json` 里加:
+
+```json
+{
+    "mcpServers": {
+        "macro": {
+            "command": "node",
+            "args": [
+                "D:/git_object/macro/dist/mcp/server.js",
+                "--allowed-root", ".",
+                "--output-dir", ".macro-mcp",
+                "--headless"
+            ]
+        }
+    }
+}
+```
+
+启动参数(命令行优先,其次环境变量):
+
+| 命令行 | 环境变量 | 缺省 |
+| -- | -- | -- |
+| `--allowed-root <目录>`(可多次) | `MACRO_MCP_ALLOWED_ROOTS`(多个用系统路径分隔符分开) | 启动目录 |
+| `--output-dir <目录>` | `MACRO_MCP_OUTPUT_DIR` | 第一个允许目录下的 `.macro-mcp/` |
+| `--browser chrome\|chromium` | `MACRO_MCP_BROWSER` | `chrome`(本机没装自动用自带 Chromium) |
+| `--headless` / `--headed` | `MACRO_MCP_HEADLESS=1\|0` | 有头 |
+| `--max-concurrent <n>` | `MACRO_MCP_MAX_CONCURRENT` | 1(多出来的排队;暂停的运行也占名额) |
+
+- 宏文件、`baseDir`、上传文件都必须在允许目录之内,用 `..`、符号链接、别的盘符绕出去一律拒绝。
+- stdio 传输:客户端断开 = 服务退出,正在跑的运行随之结束并标为「已中断」。每次运行的状态和结果实时写进 `outputDir/runs/<runId>/`(`status.json` / `result.json` / `run.log` / 截图),服务重启后仍能用旧 runId 查结果。
+- 服务被强杀时浏览器会跟着退出(Playwright 管道断开),下次启动把残留运行标为「已中断」。
+
+### 工具
+
+步骤序号一律从 1 开始;错误一律中文,写明哪个参数、为什么不行。
+
+| 工具 | 作用 |
+| -- | -- |
+| `macro_schema` | 宏格式说明:顶层字段、15 种步骤的每个字段、`assert` 8 种检查各要填什么、示例 |
+| `macro_validate` | 不开浏览器静态检查(`file` 或 `macro` 二选一,可带 `vars`):不认识的类型、缺必填、类型不对、上传文件不存在或超出允许目录、没替换的 `{{占位}}`;未知字段只警告 |
+| `macro_run` | 开始运行,**立刻返回 runId**。参数:`file`/`macro`、`vars`、`headless`、`assertOnFail`、`actionTimeoutMs`(缺省 20000)、`pauseMode`(`handoff` 停下等 agent,缺省;`fail` 无人值守,遇 pause 直接失败)、`label` |
+| `macro_wait` | 等到 `paused` / `finished` / `any` 再返回,`timeoutMs` 上限 60000;返回同 status,另带 `reached` |
+| `macro_status` | 状态、当前第几步及描述、已用时间、检查通过/失败数;暂停时给原因,排队时给位次和在等谁 |
+| `macro_resume` | 从暂停处继续;不在暂停报错。`pause` 自己的 `timeout` 照常生效 |
+| `macro_cancel` | 停止运行并关浏览器;排队中的直接出队 |
+| `macro_result` | 完整结果:结论、出错步骤、每条检查(期望/实际/会话/截图)、时间、日志最后 200 行;`includeImages=true` 附失败截图(最多 5 张) |
+| `macro_runs` | 最近的运行(含重启前的) |
+| `macro_inspect` | **仅暂停时**只读看页面:`screenshot`(整页或元素)、`snapshot`(页面骨架,默认只展开 3 层,看不见的只记数、同结构一长串只列前 3 个、长文字标全长,传 `selector` 展开某一块;`mode=aria` 为无障碍树)、`query`(匹配个数 + 前 N 个的可见性、完整文字、属性) |
+| `macro_try_step` | **仅暂停时**在某会话里临时执行一步(格式同宏步骤),试选择器和交互;不计入本次结果,不支持 `pause` / `session` |
+
+### 完整示例:从 run 到 result
+
+```text
+macro_run    { "file": "e2e/login.json", "vars": { "user": "qa01" }, "label": "登录冒烟" }
+  → { "runId": "20261201-153012-a7f3", "status": "running" }
+
+macro_wait   { "runId": "20261201-153012-a7f3", "until": "paused", "timeoutMs": 60000 }
+  → { "status": "paused", "reached": true, "pause": { "step": 4, "reason": "请处理验证码" }, ... }
+
+macro_inspect  { "runId": "...", "action": "snapshot" }                       # 先看骨架
+macro_inspect  { "runId": "...", "action": "snapshot", "selector": "form" }   # 再展开某一块
+macro_try_step { "runId": "...", "step": { "type": "fill", "selector": "#captcha", "value": "1234" } }
+macro_resume   { "runId": "..." }
+
+macro_wait   { "runId": "...", "until": "finished", "timeoutMs": 60000 }
+  → { "status": "finished", "verdict": "fail", "asserts": { "passed": 3, "failed": 1 }, ... }
+
+macro_result { "runId": "...", "includeImages": true }
+  → { "verdict": "fail", "error": null,
+      "assertions": [ { "step": 7, "name": "欢迎语", "passed": false,
+                        "expected": ".welcome 的文字包含「欢迎」", "actual": "文字「请先登录」",
+                        "screenshot": ".../errors/assert-fail-....png" }, ... ],
+      "logTail": [ ... ], "resultFile": ".../runs/20261201-153012-a7f3/result.json" }
+  + 失败截图
+```
+
+自检:`node scripts/verify-mcp-schema.mjs`(说明表与 `macro-types.ts` 对齐)、`verify-mcp-validate.mjs`、`verify-mcp-e2e.mjs`、`verify-mcp-runs.mjs`(均已登记进 `npm test`)。
+
 ## 错误处理
 
 回放出错时:

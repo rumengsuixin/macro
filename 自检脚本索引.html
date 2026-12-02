@@ -151,6 +151,14 @@
 <dl>
 </dl>
 
+<h2>MCP 服务(<code>dist/mcp/server.js</code>)</h2>
+<dl>
+    <dt><code>verify-mcp-schema.mjs</code><span class="tag">离线</span></dt><dd>用 TypeScript 编译器读 <code>macro-types.ts</code>,与说明表 <code>src/mcp/step-schema.ts</code> 逐项比对:步骤类型集合、每类字段名 / 必填 / 类型、检查种类与 assertOnFail 可选值、宏顶层与通用标记字段;再造「hover 多字段 / 多一种检查 / goto.url 变可选」三份假类型确认比对抓得到。改了 <code>macro-types.ts</code> 忘了同步说明表,这里会失败。</dd>
+    <dt><code>verify-mcp-validate.mjs</code><span class="tag">离线</span></dt><dd>占位替换(嵌套 / 数组 / 没提供的保留 / 不改原对象)· 路径限制(<code>..</code>、同名前缀兄弟目录、符号链接、另一盘符、大小写)· macro_validate 各类错误与警告定位到第几步 · file / macro 二选一与相对 baseDir · 启动参数与环境变量优先级及各类报错。</dd>
+    <dt><code>verify-mcp-e2e.mjs</code><span class="tag">本机 http</span></dt><dd>官方客户端以 stdio 起服务(无头,靶子 <code>acceptance-demo-server.mjs</code>)走主流程:validate → run(带 pause)→ wait 到暂停 → inspect(截图 / 骨架 / aria / query / 会话不存在)→ try_step(成功、检查失败、pause 被拒、上传越界被拒,不计入结果)→ resume → wait 到结束 → result(故意失败那条带期望 / 实际 / 截图,includeImages 附图)。<code>SHOW_SNAPSHOT=1</code> 打印骨架样例。</dd>
+    <dt><code>verify-mcp-runs.mjs</code><span class="tag">本机 http</span></dt><dd>cancel(排队 / 暂停 / 卡在等待 / 已结束)· pauseMode=fail · 两个宏排队(暂停占名额)· stdout 纯净(原始子进程逐行必须是 JSON-RPC,引擎日志在 stderr)· 客户端断开标已中断 · 强杀后浏览器跟着退出、重启后残留运行标已中断且仍能查。</dd>
+</dl>
+
 <h2>AI 自检</h2>
 <dl>
     <dt><code>test-ai.mjs [profileId]</code> / <code>test-selector-fix.mjs [profileId]</code><span class="tag">需 AI 后端运行</span></dt><dd>AI 提取规则生成 / 选择器校正。</dd>

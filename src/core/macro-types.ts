@@ -317,6 +317,14 @@ export interface PauseInfo {
 /** 暂停回调:回放引擎执行到 pause 步骤时调用,promise resolve 表示用户已点继续 */
 export type OnPause = (info: PauseInfo) => Promise<void>;
 
+/** 回放进度观察者(可选):MCP 等外部调用方用它拿实时进度;桌面程序不用 */
+export interface RunObserver {
+    /** 开始执行第 stepIndex 步(从 0 起;翻页步骤跳过时不回调) */
+    onStepStart?: (stepIndex: number, total: number, step: Step, description: string) => void;
+    /** 回放主循环里做完一条检查 */
+    onAssert?: (result: AssertResult) => void;
+}
+
 /**
  * 被挂起请求的信息:命中 `blocks` 中 `mode:'hold'` 规则的请求被回放引擎挂起时,传给 onHold 回调
  * 供 UI 展示。holdId 由主进程赋(回放引擎不感知,只透传回调返回的决定)。
@@ -1310,6 +1318,8 @@ export interface SessionOptions {
     localStorage?: Record<string, Record<string, string>>;
     /** 真 → 优先用本机 Chrome/Edge 内核(反检测),失败回退捆绑 Chromium */
     preferSystemChrome?: boolean;
+    /** 无头运行;缺省看环境变量 MACRO_HEADLESS=1(自启路径专用,接管外部浏览器时无效) */
+    headless?: boolean;
     /**
      * 有值 → **不自启浏览器**,改为接管外部浏览器(connectOverCDP)。此时内核回退链、自建反检测注入、
      * 持久化目录、cookie/localStorage 注入一律不走——那些都是「自启」路径专属,对外部环境有害无益。
